@@ -5,11 +5,13 @@ import type {
   DocumentDetail,
   DocumentPage,
   Direction,
+  ExternalReference,
   FullGraph,
   Health,
   IssuePage,
   Neighborhood,
   NormaSummary,
+  Origin,
   References,
   RunPage,
   Stats,
@@ -62,16 +64,31 @@ export const useDocument = (code: string, norma: string | null) =>
 export const useReferences = (code: string, norma: string | null) =>
   useApi<References>(documentPath(code, '/references'), { norma }, Boolean(code))
 
+export const useExternalReferences = (code: string, norma: string | null, enabled = true) =>
+  useApi<ExternalReference[]>(
+    documentPath(code, '/external-references'),
+    { norma },
+    enabled && Boolean(code),
+  )
+
 export interface TraversalQuery {
   code: string
   norma: string | null
   depth: number
   types?: string[]
   groups?: string[]
+  /** Sin valor: sección REFERENCIAS y menciones en el cuerpo; ['section']: solo REFERENCIAS. */
+  origins?: Origin[]
 }
 
 function traversalParams(query: TraversalQuery): QueryParams {
-  return { norma: query.norma, depth: query.depth, types: query.types, groups: query.groups }
+  return {
+    norma: query.norma,
+    depth: query.depth,
+    types: query.types,
+    groups: query.groups,
+    origins: query.origins,
+  }
 }
 
 export const useImpact = (query: TraversalQuery, enabled = true) =>

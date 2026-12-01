@@ -160,6 +160,10 @@ export interface paths {
         /**
          * References
          * @description Salientes (lo que cita), pendientes (citados sin documento) y entrantes (quién lo cita).
+         *
+         *     Cada ítem indica su origen: la sección REFERENCIAS (``section``) o una mención en el cuerpo
+         *     del texto (``textual``, con su confianza). Por defecto se devuelven todas las menciones,
+         *     también las de confianza baja («posibles menciones»).
          */
         get: operations["references_api_documents__code__references_get"];
         put?: never;
@@ -211,6 +215,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/documents/{code}/related.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Related Csv
+         * @description Documentos relacionados en CSV para Excel (UTF-8 con BOM, separador ``;``): los que
+         *     ``code`` cita, directa o indirectamente, y con ``citers=true`` también quienes lo citan.
+         */
+        get: operations["related_csv_api_documents__code__related_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/documents/{code}/dependencies": {
         parameters: {
             query?: never;
@@ -223,6 +248,26 @@ export interface paths {
          * @description Documentos que ``code`` cita, directa o indirectamente.
          */
         get: operations["dependencies_api_documents__code__dependencies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/documents/{code}/external-references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * External References
+         * @description Citas a normas externas (ISO 9001:2015 §7.5.3…) encontradas en el cuerpo del documento.
+         */
+        get: operations["external_references_api_documents__code__external_references_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -288,10 +333,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/references/textual.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Textual Csv
+         * @description Referencias textuales en CSV para Excel (UTF-8 con BOM, ``;``): una fila por mención,
+         *     con página, sección, forma de la coincidencia, confianza y si está declarada en
+         *     REFERENCIAS.
+         */
+        get: operations["textual_csv_api_references_textual_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/standards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Standards
+         * @description Documentos que citan una norma externa o una de sus cláusulas: posibles documentos a
+         *     revisar si esa norma cambia.
+         */
+        get: operations["standards_api_standards_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * Confidence
+         * @description Confianza de una referencia textual (las de sección no llevan confianza).
+         * @enum {string}
+         */
+        Confidence: "alta" | "media" | "baja";
         /** CyclesResponse */
         CyclesResponse: {
             /** Cycles */
@@ -321,6 +415,16 @@ export interface components {
             outgoing_count: number;
             /** Incoming Count */
             incoming_count: number;
+            /**
+             * Textual Outgoing Count
+             * @default 0
+             */
+            textual_outgoing_count: number;
+            /**
+             * Textual Incoming Count
+             * @default 0
+             */
+            textual_incoming_count: number;
             /** File Path */
             file_path: string;
             /** Folder */
@@ -371,6 +475,16 @@ export interface components {
             outgoing_count: number;
             /** Incoming Count */
             incoming_count: number;
+            /**
+             * Textual Outgoing Count
+             * @default 0
+             */
+            textual_outgoing_count: number;
+            /**
+             * Textual Incoming Count
+             * @default 0
+             */
+            textual_incoming_count: number;
         };
         /** ErrorBody */
         ErrorBody: {
@@ -389,6 +503,30 @@ export interface components {
         /** ErrorResponse */
         ErrorResponse: {
             error: components["schemas"]["ErrorBody"];
+        };
+        /**
+         * ExternalReferenceOut
+         * @description Cita a una norma externa (ISO 9001:2015, cláusula 7.5.3) en el cuerpo del documento.
+         */
+        ExternalReferenceOut: {
+            /** Standard */
+            standard: string;
+            /** Year */
+            year: string | null;
+            /** Clause */
+            clause: string | null;
+            /** Norma Link */
+            norma_link: string | null;
+            /** Page Number */
+            page_number: number | null;
+            /** Page Estimated */
+            page_estimated: boolean;
+            /** Section Heading */
+            section_heading: string | null;
+            /** Raw Text */
+            raw_text: string;
+            /** Evidence Excerpt */
+            evidence_excerpt: string | null;
         };
         /** FullGraphResponse */
         FullGraphResponse: {
@@ -417,6 +555,13 @@ export interface components {
             mixed_groups: boolean;
             /** Cross Norma */
             cross_norma: boolean;
+            /**
+             * Origin
+             * @default section
+             */
+            origin: string;
+            /** Confidence */
+            confidence?: string | null;
         };
         /** GraphNodeOut */
         GraphNodeOut: {
@@ -557,6 +702,11 @@ export interface components {
             group: string;
             /** Page Number */
             page_number: number | null;
+            /**
+             * Page Estimated
+             * @default false
+             */
+            page_estimated: boolean;
             /** Paragraph Index */
             paragraph_index: number | null;
             /** Table Index */
@@ -569,6 +719,16 @@ export interface components {
             raw_text: string;
             /** Evidence Excerpt */
             evidence_excerpt: string | null;
+            /** Matched By */
+            matched_by?: string | null;
+            /** Confidence */
+            confidence?: string | null;
+            /** Trigger */
+            trigger?: string | null;
+            /** Section Heading */
+            section_heading?: string | null;
+            /** Target Section */
+            target_section?: string | null;
         };
         /** Page[DocumentSummary] */
         Page_DocumentSummary_: {
@@ -640,6 +800,15 @@ export interface components {
             occurrence_count: number;
             /** Occurrences */
             occurrences: components["schemas"]["OccurrenceOut"][];
+            /**
+             * Origin
+             * @default section
+             */
+            origin: string;
+            /** Confidence */
+            confidence?: string | null;
+            /** Declared In Section */
+            declared_in_section?: boolean | null;
         };
         /** ReferencesResponse */
         ReferencesResponse: {
@@ -714,8 +883,58 @@ export interface components {
             duplicate_references_count: number;
             /** Unresolved Count */
             unresolved_count: number;
+            /**
+             * Textual Scanned Count
+             * @default 0
+             */
+            textual_scanned_count: number;
+            /**
+             * Textual References Count
+             * @default 0
+             */
+            textual_references_count: number;
+            /**
+             * Textual Occurrences Count
+             * @default 0
+             */
+            textual_occurrences_count: number;
+            /**
+             * External References Count
+             * @default 0
+             */
+            external_references_count: number;
             /** Log Path */
             log_path: string | null;
+        };
+        /**
+         * StandardCitationOut
+         * @description Una cita a norma externa con el documento que la hace.
+         */
+        StandardCitationOut: {
+            /** Standard */
+            standard: string;
+            /** Year */
+            year: string | null;
+            /** Clause */
+            clause: string | null;
+            /** Norma Link */
+            norma_link: string | null;
+            /** Page Number */
+            page_number: number | null;
+            /** Page Estimated */
+            page_estimated: boolean;
+            /** Section Heading */
+            section_heading: string | null;
+            /** Raw Text */
+            raw_text: string;
+            /** Evidence Excerpt */
+            evidence_excerpt: string | null;
+            /** Norma */
+            norma: string;
+            /** Code */
+            code: string;
+            /** Title */
+            title: string | null;
         };
         /** StatsResponse */
         StatsResponse: {
@@ -768,6 +987,11 @@ export interface components {
             path: string[];
             /** Resolved */
             resolved: boolean;
+            /**
+             * Via Textual
+             * @default false
+             */
+            via_textual: boolean;
         };
         /** TraversalResponse */
         TraversalResponse: {
@@ -885,6 +1109,10 @@ export interface operations {
                 types?: string[] | null;
                 /** @description Grupos de relación */
                 groups?: string[] | null;
+                /** @description Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos */
+                origins?: ("section" | "textual")[] | null;
+                /** @description Confianza mínima de una referencia textual: alta, media o baja */
+                min_confidence?: components["schemas"]["Confidence"];
                 include_unresolved?: boolean;
                 max_nodes?: number | null;
             };
@@ -1221,6 +1449,10 @@ export interface operations {
                 norma?: string | null;
                 /** @description Solo este grupo */
                 group?: string | null;
+                /** @description Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos */
+                origins?: ("section" | "textual")[] | null;
+                /** @description Confianza mínima de una referencia textual: alta, media o baja */
+                min_confidence?: components["schemas"]["Confidence"];
             };
             header?: never;
             path: {
@@ -1287,6 +1519,10 @@ export interface operations {
                 types?: string[] | null;
                 /** @description Seguir solo relaciones de estos grupos */
                 groups?: string[] | null;
+                /** @description Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos */
+                origins?: ("section" | "textual")[] | null;
+                /** @description Confianza mínima de una referencia textual: alta, media o baja */
+                min_confidence?: components["schemas"]["Confidence"];
             };
             header?: never;
             path: {
@@ -1353,6 +1589,82 @@ export interface operations {
                 types?: string[] | null;
                 /** @description Seguir solo relaciones de estos grupos */
                 groups?: string[] | null;
+                /** @description Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos */
+                origins?: ("section" | "textual")[] | null;
+                /** @description Confianza mínima de una referencia textual: alta, media o baja */
+                min_confidence?: components["schemas"]["Confidence"];
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    related_csv_api_documents__code__related_csv_get: {
+        parameters: {
+            query?: {
+                /** @description Norma (carpeta raíz). Obligatoria si el código es documento en varias */
+                norma?: string | null;
+                depth?: number | null;
+                /** @description Agregar quienes lo citan (posibles documentos a revisar) */
+                citers?: boolean;
+                /** @description Mostrar solo estos tipos (PR, PO…); se recorre por todos */
+                types?: string[] | null;
+                /** @description Seguir solo relaciones de estos grupos */
+                groups?: string[] | null;
+                /** @description Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos */
+                origins?: ("section" | "textual")[] | null;
+                /** @description Confianza mínima de una referencia textual: alta, media o baja */
+                min_confidence?: components["schemas"]["Confidence"];
             };
             header?: never;
             path: {
@@ -1419,6 +1731,10 @@ export interface operations {
                 types?: string[] | null;
                 /** @description Seguir solo relaciones de estos grupos */
                 groups?: string[] | null;
+                /** @description Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos */
+                origins?: ("section" | "textual")[] | null;
+                /** @description Confianza mínima de una referencia textual: alta, media o baja */
+                min_confidence?: components["schemas"]["Confidence"];
             };
             header?: never;
             path: {
@@ -1435,6 +1751,67 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraversalResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    external_references_api_documents__code__external_references_get: {
+        parameters: {
+            query?: {
+                /** @description Norma (carpeta raíz). Obligatoria si el código es documento en varias */
+                norma?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalReferenceOut"][];
                 };
             };
             /** @description Bad Request */
@@ -1597,6 +1974,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_RunOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    textual_csv_api_references_textual_csv_get: {
+        parameters: {
+            query?: {
+                /** @description Norma (carpeta raíz). Obligatoria si el código es documento en varias */
+                norma?: string | null;
+                /** @description Confianza mínima de una referencia textual: alta, media o baja */
+                min_confidence?: components["schemas"]["Confidence"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": unknown;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    standards_api_standards_get: {
+        parameters: {
+            query?: {
+                /** @description Norma externa: «ISO 9001», «ISO/IEC 27001»… */
+                standard?: string | null;
+                /** @description Cláusula; incluye sus subcláusulas (7.5 -> 7.5.3) */
+                clause?: string | null;
+                /** @description Norma (carpeta raíz). Obligatoria si el código es documento en varias */
+                norma?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandardCitationOut"][];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Validation Error */

@@ -3,10 +3,8 @@
 Las derivadas no se guardan: se calculan sobre el estado actual (docs/IMPLEMENTATION_PLAN.md §4.3).
 """
 
-import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from difflib import SequenceMatcher
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -14,15 +12,23 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
-from app.ingestion.normalize import normalize_text, strip_accents
-from app.models import Document, DocumentReference, QualityIssue, Severity
-from app.services.graph import build_graph, find_cycles, isolated_documents
+from app.ingestion.normalize import similar_titles
+from app.models import (
+    Confidence,
+    Document,
+    DocumentReference,
+    ExtractionStatus,
+    QualityIssue,
+    ReferenceOccurrence,
+    ReferenceOrigin,
+    Severity,
+)
+from app.services.graph import GraphFilters, build_graph, find_cycles, isolated_documents
 from app.services.resolution import active_candidates
 from app.services.scanner import sha256_of
 from app.services.sync import RETRYABLE
 
 TITLE_SIMILARITY_THRESHOLD = 0.8
-_PARENTHESES = re.compile(r"\([^)]*\)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,15 +109,22 @@ def unresolved_references(session: Session) -> dict[str, list[str]]:
     )
     unresolved: dict[str, list[str]] = defaultdict(list)
     for target_code, source_norma, source_code in rows:
-        unresolved[target_code].append(f"{source_norma}/{source_code}")
+        label = f"{source_norma}/{source_code}"
+        # Un mismo documento puede citarlo en REFERENCIAS y además mencionarlo en el texto.
+        if label not in unresolved[target_code]:
+            unresolved[target_code].append(label)
     return dict(unresolved)
 
 
 # ----------------------------------------------------------------------------- derivadas
 
 
+# Ciclos y documentos aislados se calculan sobre las referencias declaradas en REFERENCIAS.
+_SECTION_ONLY = GraphFilters(origins=frozenset({ReferenceOrigin.SECTION}))
+
+
 def derived_issues(session: Session) -> list[DerivedIssue]:
-    graph = build_graph(session)
+    graph = build_graph(session, _SECTION_ONLY)
     issues = []
     for cycle in find_cycles(graph):
         first = graph.nodes[cycle[0]]
@@ -143,7 +156,80 @@ def derived_issues(session: Session) -> list[DerivedIssue]:
     issues += _cited_title_mismatches(references)
     issues += _inconsistent_cited_titles(references)
     issues += _similar_codes(session, references)
+    issues += _textual_not_declared(session)
     return issues
+
+
+def _textual_not_declared(session: Session) -> list[DerivedIssue]:
+    """A menciona a B en su cuerpo (confianza media o alta) pero no lo declara en REFERENCIAS.
+
+    Solo si A tiene sección REFERENCIAS (``ok`` o ``no_references``): un documento sin
+    sección no puede declarar nada.
+    """
+    source = aliased(Document)
+    mention = aliased(DocumentReference)
+    declared = (
+        select(DocumentReference.id)
+        .where(
+            DocumentReference.source_document_id == source.id,
+            DocumentReference.origin == ReferenceOrigin.SECTION,
+            DocumentReference.target_code == mention.target_code,
+        )
+        .correlate(source, mention)
+    )
+    rows = session.execute(
+        select(mention, source.norma, source.code)
+        .join(source, mention.source_document_id == source.id)
+        .where(
+            mention.origin == ReferenceOrigin.TEXTUAL,
+            mention.confidence.in_([Confidence.HIGH, Confidence.MEDIUM]),
+            source.is_active.is_(True),
+            source.extraction_status.in_([ExtractionStatus.OK, ExtractionStatus.NO_REFERENCES]),
+            ~declared.exists(),
+        )
+        .order_by(source.norma, source.code, mention.target_code)
+    ).all()
+    pages = _first_pages(session, [reference.id for reference, _, _ in rows])
+    issues = []
+    for reference, norma, code in rows:
+        page, estimated = pages.get(reference.id, (None, False))
+        where = f" en la pág. {page}{' (aprox.)' if estimated else ''}" if page else ""
+        issues.append(
+            DerivedIssue(
+                "textual_not_declared",
+                Severity.INFO,
+                code,
+                f"{code} menciona a {reference.target_code}{where} pero no lo declara en "
+                "REFERENCIAS",
+                {
+                    "source": code,
+                    "target": reference.target_code,
+                    "page": page,
+                    "page_estimated": estimated,
+                    "confidence": reference.confidence.value if reference.confidence else None,
+                },
+                norma,
+            )
+        )
+    return issues
+
+
+def _first_pages(session: Session, reference_ids: list[int]) -> dict[int, tuple[int | None, bool]]:
+    if not reference_ids:
+        return {}
+    rows = session.execute(
+        select(
+            ReferenceOccurrence.reference_id,
+            ReferenceOccurrence.page_number,
+            ReferenceOccurrence.page_estimated,
+        )
+        .where(ReferenceOccurrence.reference_id.in_(reference_ids))
+        .order_by(ReferenceOccurrence.reference_id, ReferenceOccurrence.ordinal)
+    ).all()
+    first: dict[int, tuple[int | None, bool]] = {}
+    for reference_id, page, estimated in rows:
+        first.setdefault(reference_id, (page, estimated))
+    return first
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +255,9 @@ def _references_with_documents(session: Session) -> list[_Ref]:
         )
         .join(source, DocumentReference.source_document_id == source.id)
         .outerjoin(target, DocumentReference.target_document_id == target.id)
-        .where(source.is_active.is_(True))
+        # Títulos citados, ambiguas, inactivos y códigos parecidos: solo lo declarado en
+        # REFERENCIAS (las menciones textuales tienen su propia incidencia).
+        .where(source.is_active.is_(True), DocumentReference.origin == ReferenceOrigin.SECTION)
         .order_by(DocumentReference.target_code, source.norma, source.code)
     )
     return [_Ref(*row) for row in rows]
@@ -228,26 +316,8 @@ def _copies_across_normas(session: Session) -> list[DerivedIssue]:
     return issues
 
 
-def _comparable_titles(title: str) -> set[str]:
-    """Variantes sin tildes ni mayúsculas: sin el texto entre paréntesis y sin los paréntesis.
-
-    "(Procedimiento de) Compras" se compara como "compras" y como "procedimiento de compras".
-    """
-
-    def clean(text: str) -> str:
-        return strip_accents(normalize_text(text)).casefold().strip()
-
-    return {clean(_PARENTHESES.sub(" ", title)), clean(title.replace("(", " ").replace(")", " "))}
-
-
 def _similar(a: str, b: str) -> bool:
-    for left in _comparable_titles(a):
-        for right in _comparable_titles(b):
-            if left and right and (left in right or right in left):
-                return True
-            if SequenceMatcher(None, left, right).ratio() >= TITLE_SIMILARITY_THRESHOLD:
-                return True
-    return False
+    return similar_titles(a, b, TITLE_SIMILARITY_THRESHOLD)
 
 
 def _cited_title_mismatches(references: list[_Ref]) -> list[DerivedIssue]:

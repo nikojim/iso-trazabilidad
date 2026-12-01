@@ -8,7 +8,7 @@ from app.models.base import Base, UtcDateTime, str_enum, utcnow
 from app.models.enums import CodeSource, ExtractionStatus, FileFormat
 
 if TYPE_CHECKING:
-    from app.models.reference import DocumentReference
+    from app.models.reference import DocumentReference, ExternalReference
 
 
 class Document(Base):
@@ -34,6 +34,10 @@ class Document(Base):
     references_sha256: Mapped[str | None] = mapped_column(String(64))
     # Reglas con que se procesó el archivo (ingestion/fingerprint.py); NULL = anteriores a 0005.
     extraction_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    # Catálogo y reglas con que se buscaron las referencias textuales (services/textual_scan.py).
+    textual_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    textual_sha256: Mapped[str | None] = mapped_column(String(64))
+    textual_scanned_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
 
     extraction_status: Mapped[ExtractionStatus] = mapped_column(
         str_enum(ExtractionStatus, "extraction_status")
@@ -59,6 +63,12 @@ class Document(Base):
         back_populates="target_document",
         foreign_keys="DocumentReference.target_document_id",
         passive_deletes=True,
+    )
+    external_references: Mapped[list["ExternalReference"]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ExternalReference.ordinal",
     )
 
     @property

@@ -6,13 +6,17 @@ function Swatch({ sx }: { sx: object }) {
   return <Box component="span" sx={{ width: 14, height: 14, borderRadius: '50%', display: 'inline-block', ...sx }} />
 }
 
-function Line({ dashed, color = '#90a4ae' }: { dashed?: boolean; color?: string }) {
-  return (
-    <Box
-      component="span"
-      sx={{ width: 28, borderTopWidth: 2, borderTopColor: color, borderTopStyle: dashed ? 'dashed' : 'solid' }}
-    />
-  )
+function Line({
+  dashed,
+  dotted,
+  color = '#90a4ae',
+}: {
+  dashed?: boolean
+  dotted?: boolean
+  color?: string
+}) {
+  const style = dotted ? 'dotted' : dashed ? 'dashed' : 'solid'
+  return <Box component="span" sx={{ width: 28, borderTopWidth: 2, borderTopColor: color, borderTopStyle: style }} />
 }
 
 interface Props {
@@ -53,6 +57,7 @@ export function GraphLegend({ types, highlight = false, citers = false }: Props)
       {item(<Line />, 'Referencia general')}
       {item(<Line dashed />, 'Procedimientos')}
       {item(<Line color="#7e57c2" />, 'Referencia entre normas')}
+      {item(<Line dotted color="#ef6c00" />, 'Mención en el texto (no en REFERENCIAS)')}
       {types.map((type) => item(<Swatch sx={{ bgcolor: colorForType(type) }} />, type))}
     </Stack>
   )

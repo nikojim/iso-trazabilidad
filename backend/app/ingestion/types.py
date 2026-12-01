@@ -31,6 +31,8 @@ class TextBlock:
     font_size: float | None = None
     bbox: tuple[float, float, float, float] | None = None
     is_furniture: bool = False  # encabezado/pie de página repetido (PDF)
+    # La página de un DOCX es una estimación: Word pagina al mostrar o imprimir el archivo.
+    page_estimated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +82,7 @@ class Occurrence:
     table_index: int | None = None
     row_index: int | None = None
     cell_index: int | None = None
+    page_estimated: bool = False
 
 
 @dataclass(slots=True)

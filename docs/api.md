@@ -21,6 +21,8 @@ La documentación interactiva queda en `/docs` (Swagger UI) y el esquema en `/op
 - **Código citado sin documento**: un código que alguien cita pero que no tiene documento (o que es ambiguo entre normas). Tiene referencias entrantes e impacto, pero no detalle (404).
 - **Planilla** (`file_format` `xlsx`, `xlsm` o `xls`): documento con estado `not_applicable`; puede ser citado, pero no se analizan sus referencias.
 
+- **Origen de una relación**: `section` (declarada en la sección REFERENCIAS) o `textual` (mención en el cuerpo del texto, por código o por nombre, con su `confidence`: `alta`, `media` o `baja`). En el grafo, una relación de cada origen entre los mismos documentos es una arista con `origin = both`. Ver el README, «Referencias textuales».
+
 ## Convenciones
 
 | Tema | Regla |
@@ -32,6 +34,8 @@ La documentación interactiva queda en `/docs` (Swagger UI) y el esquema en `/op
 | Profundidad | `depth` entre 1 y `ISO_MAX_DEPTH` (por defecto 10); si se omite, `ISO_DEFAULT_DEPTH` (2) |
 | Listas | Parámetros repetibles: `?types=PR&types=PO`, `?groups=general` |
 | Métodos | Solo `GET`. CORS solo para `ISO_CORS_ORIGINS` |
+| Origen | `origins=section` y/o `origins=textual` (repetible; por defecto ambos) en referencias, impacto, dependencias, sus CSV y `/graph` |
+| Confianza | `min_confidence=alta\|media\|baja` para las textuales. Por defecto `media` en impacto, dependencias y grafo, y `baja` (todas) en `/references` y en el CSV de textuales |
 
 ## Errores
 
@@ -72,7 +76,9 @@ Siempre con el mismo formato:
 | `GET /api/documents/{code}/references` | `norma`, `group` | `{norma, outgoing, unresolved, incoming}`. `outgoing`: documentos que cita (con su `norma` y `cross_norma`); `unresolved`: códigos que cita sin documento o ambiguos (`candidate_normas`); `incoming`: documentos que lo citan. Cada ítem trae su evidencia (`occurrences`: página, tabla, párrafo, extracto) |
 | `GET /api/documents/{code}/impact` | `norma`, `depth`, `types`, `groups` | `{root, disclaimer, depth, direct, indirect, summary}`. `root` y cada ítem: `code, norma, node_id, title, …`; los ítems traen además `depth, relation, path, resolved` |
 | `GET /api/documents/{code}/impact.csv` | los mismos | CSV para Excel: UTF-8 con BOM, separador `;`, primera fila con el aviso; columnas `norma_modificado`, `documento_modificado`, …, `norma`, `codigo`, … |
+| `GET /api/documents/{code}/external-references` | `norma` | Citas a normas externas en el cuerpo: `[{standard, year, clause, norma_link, page_number, page_estimated, section_heading, raw_text, evidence_excerpt}]` |
 | `GET /api/documents/{code}/dependencies` | `norma`, `depth`, `types`, `groups` | Lo que el documento cita, directa o indirectamente (misma forma que el impacto) |
+| `GET /api/documents/{code}/related.csv` | `norma`, `depth`, `citers` (por defecto `false`), `types`, `groups` | Documentos relacionados (la lista de "Documento a modificar") en CSV para Excel: UTF-8 con BOM, separador `;`, primera fila con la leyenda (con `citers=true` incluye el aviso de posibles documentos a revisar); columnas `norma_documento`, `documento`, `fecha`, `profundidad_maxima`, `sentido` (`cita` / `lo cita`), `norma`, `codigo`, `titulo`, `tipo`, `profundidad`, `relacion`, `resuelto` (`sí` / `no`), `ruta`. Archivo `relacionados-{code}.csv`. La CLI equivalente es `iso-trace related CODE [--citers] --format csv` |
 
 `types` solo **oculta** resultados: el recorrido pasa igual por todos los documentos, y las rutas siguen siendo completas. `groups` sí limita las relaciones que se recorren.
 
@@ -85,6 +91,20 @@ Siempre con el mismo formato:
 | `GET /api/graph/cycles` | `limit` | Referencias circulares (ids de nodo), también entre normas |
 
 Nodos: `{id, code, norma, title, document_type, system_code, file_format, status, resolved, active}` (más `distance` e `is_root` en la vecindad). Aristas: `{id, source, target, group, occurrences, mixed_groups, cross_norma}`, donde `source` cita a `target`.
+
+Cambios en las respuestas por las referencias textuales:
+
+- `ReferenceItem`: `origin`, `confidence` y `declared_in_section` (solo textuales: si la misma relación también está en REFERENCIAS). `outgoing`, `unresolved` e `incoming` traen ítems de los dos orígenes, primero los de sección.
+- `OccurrenceOut`: `page_estimated` y, en las textuales, `matched_by`, `confidence`, `trigger`, `section_heading` y `target_section`.
+- `DocumentSummary`/`DocumentDetail`: `outgoing_count` e `incoming_count` cuentan la sección REFERENCIAS; `textual_outgoing_count` y `textual_incoming_count`, las menciones.
+- Aristas del grafo: `origin` (`section`, `textual`, `both`) y `confidence`. Ítems de impacto y dependencias: `via_textual` (la ruta pasa por una mención no declarada). Los CSV de impacto y relacionados agregan la columna `origen` (`referencias` o `texto`).
+
+### Referencias textuales y normas externas
+
+| Ruta | Parámetros | Respuesta |
+|---|---|---|
+| `GET /api/references/textual.csv` | `norma` (de quien menciona), `min_confidence` (por defecto `baja`) | CSV para Excel, una fila por mención: `norma_origen`, `origen`, `titulo_origen`, `pagina`, `aprox`, `seccion_origen`, `norma_destino`, `destino`, `titulo_destino`, `seccion_destino`, `coincidencia`, `confianza`, `disparador`, `resuelto`, `declarado_en_referencias`, `extracto` |
+| `GET /api/standards` | `standard` («ISO 9001», sin importar espacios ni mayúsculas), `clause` (incluye subcláusulas: `7.5` -> `7.5.3`), `norma` | Documentos que citan esa norma externa: `[{norma, code, title, standard, year, clause, page_number, …}]` |
 
 ### Calidad
 

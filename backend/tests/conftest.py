@@ -24,6 +24,7 @@ def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Itera
         if name.startswith("ISO_") and name not in {"ISO_REAL_SAMPLES_DIR", "ISO_GOLDEN_SET"}:
             monkeypatch.delenv(name)
     monkeypatch.setenv("ISO_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("ISO_CATALOG_DIR", str(tmp_path / "catalog"))
     get_settings.cache_clear()
     dispose_engines()
     yield

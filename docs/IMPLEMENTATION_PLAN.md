@@ -994,8 +994,8 @@ Fuera de alcance; la arquitectura no necesita cambios para incorporarlos:
 - Tablero de estadísticas dedicado.
 - Soporte de `.dotx` y otros formatos Word.
 - OCR, ingesta programada (Programador de tareas de Windows) y autenticación propia de la API.
-- **Menciones fuera de REFERENCIAS** como relación secundaria (`kind = mention`, excluida del impacto por defecto): la matriz ES-SGSA-923 y los listados LC citan muchos documentos sin corchetes y también podrían verse afectados.
-- Validación contra el listado maestro (LC-SGSA-915): qué documentos existen y con qué título.
+- ~~**Menciones fuera de REFERENCIAS**~~: implementado como referencias textuales (`origin = textual`, con confianza; ver README, «Referencias textuales»). Las de confianza baja quedan fuera del impacto por defecto.
+- ~~Validación contra el listado maestro (LC-SGSA-915)~~: implementado (`iso-trace validar-lista-maestra`).
 - Uso de los hipervínculos de REFERENCIAS (`page.get_links()`) como evidencia adicional.
 
 ---

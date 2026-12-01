@@ -4,11 +4,13 @@
 import type {
   DocumentDetail,
   DocumentSummary,
+  ExternalReference,
   FullGraph,
   FullGraphNode,
   Health,
   Issue,
   Neighborhood,
+  Occurrence,
   NormaSummary,
   References,
   Stats,
@@ -42,6 +44,8 @@ function summary(code: string, title: string, norma = 'A', counts = [1, 1], file
     is_active: true,
     outgoing_count: counts[0],
     incoming_count: counts[1],
+    textual_outgoing_count: 0,
+    textual_incoming_count: 0,
   }
 }
 
@@ -67,9 +71,10 @@ export const manualDetail: DocumentDetail = {
   open_issues: [],
 }
 
-const occurrence = (text: string, page = 4) => ({
+const occurrence = (text: string, page = 4): Occurrence => ({
   group: 'general',
   page_number: page,
+  page_estimated: false,
   paragraph_index: null,
   table_index: null,
   row_index: null,
@@ -77,6 +82,67 @@ const occurrence = (text: string, page = 4) => ({
   raw_text: text,
   evidence_excerpt: text,
 })
+
+const textualOccurrence = (
+  text: string,
+  matchedBy: string,
+  confidence: string,
+  page: number,
+  extra: Partial<Occurrence> = {},
+): Occurrence => ({
+  ...occurrence(text, page),
+  group: 'cuerpo',
+  matched_by: matchedBy,
+  confidence,
+  trigger: null,
+  section_heading: '6 DESCRIPCIÓN',
+  target_section: null,
+  ...extra,
+})
+
+/** Menciones en el cuerpo del manual (A/MC-SGG-435), fuera de REFERENCIAS. */
+const textualMentions: References['outgoing'] = [
+  {
+    code: 'PR-SGG-101',
+    norma: 'A',
+    title: 'Gestión del personal',
+    title_hint: 'Gestión del personal',
+    document_type: 'PR',
+    resolved: true,
+    cross_norma: false,
+    candidate_normas: [],
+    group: 'cuerpo',
+    has_mixed_groups: false,
+    occurrence_count: 1,
+    origin: 'textual',
+    confidence: 'alta',
+    declared_in_section: false,
+    occurrences: [
+      textualOccurrence('Al modificar esta sección revisar la Gestión del personal', 'nombre', 'alta', 10, {
+        trigger: 'modificar',
+        page_estimated: true,
+        target_section: '5.2',
+      }),
+    ],
+  },
+  {
+    code: 'PO-SGS-400',
+    norma: 'B',
+    title: 'Política',
+    title_hint: 'Política',
+    document_type: 'PO',
+    resolved: true,
+    cross_norma: true,
+    candidate_normas: [],
+    group: 'cuerpo',
+    has_mixed_groups: false,
+    occurrence_count: 1,
+    origin: 'textual',
+    confidence: 'baja',
+    declared_in_section: false,
+    occurrences: [textualOccurrence('la Politica de seguridad', 'nombre_aproximado', 'baja', 11)],
+  },
+]
 
 export const manualReferences: References = {
   norma: 'A',
@@ -96,6 +162,7 @@ export const manualReferences: References = {
       has_mixed_groups: false,
       occurrence_count: 1,
       occurrences: [occurrence('[ES-SGC-001] Estándar de calidad')],
+      origin: 'section',
     },
     {
       code: 'LC-SGC-500',
@@ -110,7 +177,9 @@ export const manualReferences: References = {
       has_mixed_groups: false,
       occurrence_count: 1,
       occurrences: [occurrence('[LC-SGC-500] Listado de registros')],
+      origin: 'section',
     },
+    ...textualMentions,
   ],
   unresolved: [
     {
@@ -126,6 +195,7 @@ export const manualReferences: References = {
       has_mixed_groups: false,
       occurrence_count: 1,
       occurrences: [occurrence('[RG-SGSA-928] Informes de Servicio', 5)],
+      origin: 'section',
     },
   ],
   incoming: [
@@ -142,9 +212,41 @@ export const manualReferences: References = {
       has_mixed_groups: false,
       occurrence_count: 2,
       occurrences: [occurrence('[MC-SGG-435] Manual SG', 3), occurrence('[MC-SGG-435] Manual SG', 4)],
+      origin: 'section',
+    },
+    {
+      code: 'MC-SGG-435',
+      norma: 'B',
+      title: 'Manual de los Sistemas de Gestión',
+      title_hint: 'Manual de los Sistemas de Gestión',
+      document_type: 'MC',
+      resolved: true,
+      cross_norma: true,
+      candidate_normas: [],
+      group: 'cuerpo',
+      has_mixed_groups: false,
+      occurrence_count: 1,
+      origin: 'textual',
+      confidence: 'media',
+      declared_in_section: false,
+      occurrences: [textualOccurrence('según el Manual de los Sistemas de Gestión', 'nombre', 'media', 2)],
     },
   ],
 }
+
+export const externalReferences: ExternalReference[] = [
+  {
+    standard: 'ISO 9001',
+    year: '2015',
+    clause: '7.5.3',
+    norma_link: null,
+    page_number: 2,
+    page_estimated: false,
+    section_heading: '1 OBJETIVO',
+    raw_text: 'ISO 9001:2015',
+    evidence_excerpt: 'conforme a ISO 9001:2015, cláusula 7.5.3',
+  },
+]
 
 export const DISCLAIMER =
   'Posibles documentos a revisar: citan al documento analizado. No implica necesidad de modificación.'
@@ -155,6 +257,7 @@ function traversalItem(
   title: string | null,
   depth: number,
   path: string[],
+  viaTextual = false,
 ): TraversalItem {
   return {
     code,
@@ -166,6 +269,7 @@ function traversalItem(
     relation: depth === 1 ? 'directo' : 'indirecto',
     path,
     resolved: norma !== null,
+    via_textual: viaTextual,
   }
 }
 
@@ -178,7 +282,7 @@ export const impactOfStandard: Traversal = {
     traversalItem('MC-SGG-435', 'A', 'Manual de los Sistemas de Gestión', 1, ['MC-SGG-435', 'ES-SGC-001']),
   ],
   indirect: [
-    traversalItem('PR-SGG-101', 'A', 'Gestión del personal', 2, ['PR-SGG-101', 'MC-SGG-435', 'ES-SGC-001']),
+    traversalItem('PR-SGG-101', 'A', 'Gestión del personal', 2, ['PR-SGG-101', 'MC-SGG-435', 'ES-SGC-001'], true),
   ],
   summary: { by_depth: { '1': 1, '2': 1 }, by_type: { MC: 1, PR: 1 } },
 }
@@ -268,6 +372,7 @@ export const manualNeighborhood: Neighborhood = {
       occurrences: 1,
       mixed_groups: false,
       cross_norma: false,
+      origin: 'section',
     },
     {
       id: 'A/MC-SGG-435->B/LC-SGC-500',
@@ -277,6 +382,7 @@ export const manualNeighborhood: Neighborhood = {
       occurrences: 1,
       mixed_groups: false,
       cross_norma: true,
+      origin: 'section',
     },
     {
       id: 'A/MC-SGG-435->RG-SGSA-928',
@@ -286,6 +392,7 @@ export const manualNeighborhood: Neighborhood = {
       occurrences: 1,
       mixed_groups: false,
       cross_norma: false,
+      origin: 'section',
     },
     {
       id: 'A/PR-SGG-101->A/MC-SGG-435',
@@ -295,6 +402,7 @@ export const manualNeighborhood: Neighborhood = {
       occurrences: 2,
       mixed_groups: true,
       cross_norma: false,
+      origin: 'section',
     },
   ],
 }
@@ -321,6 +429,19 @@ export const fullGraph: FullGraph = {
       occurrences: 1,
       mixed_groups: false,
       cross_norma: true,
+      origin: 'section',
+    },
+    {
+      // Mención en el cuerpo de PR-SGG-101 a ES-SGC-001, sin declararla en REFERENCIAS.
+      id: 'A/PR-SGG-101->A/ES-SGC-001',
+      source: 'A/PR-SGG-101',
+      target: 'A/ES-SGC-001',
+      group: 'cuerpo',
+      occurrences: 1,
+      mixed_groups: false,
+      cross_norma: false,
+      origin: 'textual',
+      confidence: 'alta',
     },
   ],
 }

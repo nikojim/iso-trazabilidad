@@ -1,5 +1,6 @@
 import {
   Box,
+  Button,
   Link,
   MenuItem,
   Paper,
@@ -16,7 +17,9 @@ import {
   TextField,
   Typography,
 } from '@mui/material'
+import DownloadIcon from '@mui/icons-material/Download'
 import { Link as RouterLink } from 'react-router'
+import { apiUrl } from '../api/client'
 import { useCycles, useIssues, useRuns, useStats, useUnresolved } from '../api/hooks'
 import { DependencyPath } from '../components/DependencyPath'
 import { NormaSelector } from '../components/NormaSelector'
@@ -276,6 +279,14 @@ export function QualityPage() {
         <Typography variant="h5" component="h2" sx={{ flex: 1 }}>
           Calidad
         </Typography>
+        <Button
+          variant="outlined"
+          startIcon={<DownloadIcon />}
+          href={apiUrl('/references/textual.csv', { norma })}
+          download
+        >
+          Exportar referencias textuales (CSV)
+        </Button>
         <NormaSelector value={norma} onChange={(value) => params.update({ norma: value, page: null })} />
       </Stack>
       <Stack direction="row" spacing={2} sx={{ flexWrap: 'wrap', rowGap: 2 }}>

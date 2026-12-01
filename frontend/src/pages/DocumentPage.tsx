@@ -13,11 +13,11 @@ import {
 } from '@mui/material'
 import { Link as RouterLink, useParams } from 'react-router'
 import { ApiError } from '../api/client'
-import { useDocument, useReferences } from '../api/hooks'
-import type { DocumentDetail } from '../api/types'
+import { useDocument, useExternalReferences, useReferences } from '../api/hooks'
+import type { DocumentDetail, ExternalReference, ReferenceItem } from '../api/types'
 import { IssueTable } from '../components/IssueTable'
 import { QueryError } from '../components/QueryError'
-import { ReferenceList } from '../components/ReferenceList'
+import { ReferenceList, TEXTUAL_COLOR } from '../components/ReferenceList'
 import { StatusChip } from '../components/StatusChip'
 import { links, useUrlParams } from '../routing'
 
@@ -79,6 +79,43 @@ function DocumentHeader({ document }: { document: DocumentDetail }) {
   )
 }
 
+const isSection = (item: ReferenceItem) => item.origin !== 'textual'
+const isTextual = (item: ReferenceItem) => item.origin === 'textual'
+const lowConfidence = (item: ReferenceItem) => item.confidence === 'baja'
+
+function ExternalReferences({ items }: { items: ExternalReference[] }) {
+  return (
+    <Paper variant="outlined" component="section" aria-label="Normas externas citadas" sx={{ p: 2 }}>
+      <Typography variant="subtitle1" component="h3">
+        Normas externas citadas ({items.length})
+      </Typography>
+      <Typography variant="caption" color="text.secondary">
+        Menciones a normas ISO, IEC, NCh o UNE en el cuerpo del documento
+      </Typography>
+      <Box component="ul" sx={{ m: 0, mt: 1, pl: 3 }}>
+        {items.map((item, index) => (
+          <Typography component="li" variant="body2" key={index}>
+            <strong>
+              {item.standard}
+              {item.year ? `:${item.year}` : ''}
+              {item.clause ? ` §${item.clause}` : ''}
+            </strong>
+            {item.page_number != null
+              ? ` · pág. ${item.page_number}${item.page_estimated ? ' (aprox.)' : ''}`
+              : ''}
+            {item.norma_link ? ` · norma ${item.norma_link}` : ''}
+            {item.evidence_excerpt ? (
+              <Typography component="span" variant="caption" color="text.secondary">
+                {' '}— {item.evidence_excerpt}
+              </Typography>
+            ) : null}
+          </Typography>
+        ))}
+      </Box>
+    </Paper>
+  )
+}
+
 export function DocumentPage() {
   const { code: rawCode = '' } = useParams()
   const code = rawCode.toUpperCase()
@@ -88,6 +125,8 @@ export function DocumentPage() {
 
   const detail = useDocument(code, norma)
   const references = useReferences(code, norma)
+  const externals = useExternalReferences(code, norma, Boolean(detail.data))
+  const [showPossible, setShowPossible] = useState(false)
   const chooseNorma = (value: string) => params.update({ norma: value })
 
   const onlyCited =
@@ -144,9 +183,9 @@ export function DocumentPage() {
           <Grid size={{ xs: 12, lg: 6 }}>
             <Stack spacing={2}>
               <ReferenceList
-                title="Documentos que cita"
-                subtitle="Referencias salientes: este documento los menciona en su sección REFERENCIAS"
-                items={references.data.outgoing}
+                title="Cita en REFERENCIAS"
+                subtitle="Referencias salientes declaradas en su sección REFERENCIAS"
+                items={references.data.outgoing.filter(isSection)}
                 emptyText={
                   detail.data?.extraction_status === 'no_section'
                     ? 'El documento no tiene sección REFERENCIAS.'
@@ -155,23 +194,68 @@ export function DocumentPage() {
                       : 'No cita otros documentos.'
                 }
               />
-              {references.data.unresolved.length > 0 ? (
+              {references.data.unresolved.some(isSection) ? (
                 <ReferenceList
                   title="Citados sin documento"
                   subtitle="Códigos que cita sin archivo, o presentes en varias normas (no resueltos)"
-                  items={references.data.unresolved}
+                  items={references.data.unresolved.filter(isSection)}
                   emptyText=""
                 />
+              ) : null}
+              <ReferenceList
+                variant="textual"
+                title="Menciona en el texto"
+                subtitle="Referencias textuales: documentos nombrados en el cuerpo, fuera de REFERENCIAS (por código o por nombre)"
+                items={[...references.data.outgoing, ...references.data.unresolved].filter(
+                  (item) => isTextual(item) && !lowConfidence(item),
+                )}
+                emptyText="No menciona otros documentos en el cuerpo del texto."
+              />
+              {[...references.data.outgoing, ...references.data.unresolved].some(
+                (item) => isTextual(item) && lowConfidence(item),
+              ) ? (
+                <Box>
+                  <Button
+                    size="small"
+                    onClick={() => setShowPossible((value) => !value)}
+                    sx={{ color: TEXTUAL_COLOR }}
+                  >
+                    {showPossible ? 'Ocultar' : 'Ver'} posibles menciones (confianza baja)
+                  </Button>
+                  {showPossible ? (
+                    <ReferenceList
+                      variant="textual"
+                      title="Posibles menciones"
+                      subtitle="Nombres parecidos a un título del catálogo: revisar antes de considerarlas"
+                      items={[...references.data.outgoing, ...references.data.unresolved].filter(
+                        (item) => isTextual(item) && lowConfidence(item),
+                      )}
+                      emptyText=""
+                    />
+                  ) : null}
+                </Box>
+              ) : null}
+              {externals.data && externals.data.length > 0 ? (
+                <ExternalReferences items={externals.data} />
               ) : null}
             </Stack>
           </Grid>
           <Grid size={{ xs: 12, lg: 6 }}>
-            <ReferenceList
-              title="Documentos que lo citan"
-              subtitle="Referencias entrantes: podrían requerir revisión si este documento cambia"
-              items={references.data.incoming}
-              emptyText="Ningún documento lo cita."
-            />
+            <Stack spacing={2}>
+              <ReferenceList
+                title="Lo citan en REFERENCIAS"
+                subtitle="Referencias entrantes: podrían requerir revisión si este documento cambia"
+                items={references.data.incoming.filter(isSection)}
+                emptyText="Ningún documento lo cita."
+              />
+              <ReferenceList
+                variant="textual"
+                title="Lo mencionan en el texto"
+                subtitle="Documentos que lo nombran en su cuerpo: también podrían requerir revisión"
+                items={references.data.incoming.filter(isTextual)}
+                emptyText="Ningún documento lo menciona en el cuerpo del texto."
+              />
+            </Stack>
           </Grid>
         </Grid>
       ) : null}

@@ -1,10 +1,10 @@
-"""Parámetros de delimitación de la sección REFERENCIAS, ampliables con un TOML opcional."""
+"""Parámetros de la sección REFERENCIAS y de la búsqueda textual, ampliables con un TOML."""
 
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.ingestion.normalize import heading_key
+from app.ingestion.normalize import fold_phrase, heading_key
 
 DEFAULT_GROUP = "general"
 
@@ -68,4 +68,71 @@ def load_extraction_config(path: Path | None) -> ExtractionConfig:
             else default.subgroups
         ),
         toc_titles=keys("toc_titles", default.toc_titles),
+    )
+
+
+DEFAULT_TRIGGER_PHRASES = (
+    "ver",
+    "vease",
+    "segun",
+    "conforme a",
+    "de acuerdo con",
+    "de acuerdo a",
+    "establecido en",
+    "indicado en",
+    "descrito en",
+    "definido en",
+    "referirse a",
+    "remitirse a",
+    "modificar",
+    "actualizar",
+    "revisar",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TextualConfig:
+    """Búsqueda de referencias textuales (menciones en el cuerpo del documento).
+
+    Se combina con ``[textual]`` del mismo TOML de ``ISO_EXTRACTION_CONFIG``::
+
+        [textual]
+        trigger_phrases = ["ver", "según", "conforme a", "modificar"]
+        trigger_window = 8          # palabras antes de la mención
+        min_name_words = 3          # un nombre más corto no se busca (salvo alias)
+        min_name_chars = 15
+        fuzzy_min_words = 4         # títulos aproximados: solo nombres de 4+ palabras
+        fuzzy_threshold = 0.85
+        fuzzy_token_overlap = 0.6
+    """
+
+    # Frases que, antes de una mención, suben su confianza (sin tildes, en minúsculas).
+    trigger_phrases: tuple[str, ...] = DEFAULT_TRIGGER_PHRASES
+    trigger_window: int = 8
+    min_name_words: int = 3
+    min_name_chars: int = 15
+    fuzzy_min_words: int = 4
+    fuzzy_threshold: float = 0.85
+    fuzzy_token_overlap: float = 0.6
+
+
+def load_textual_config(path: Path | None) -> TextualConfig:
+    default = TextualConfig()
+    if path is None:
+        return default
+    with path.open("rb") as handle:
+        data = tomllib.load(handle).get("textual", {})
+    triggers = data.get("trigger_phrases")
+    return TextualConfig(
+        trigger_phrases=(
+            tuple(fold_phrase(t) for t in triggers if fold_phrase(t))
+            if triggers is not None
+            else default.trigger_phrases
+        ),
+        trigger_window=int(data.get("trigger_window", default.trigger_window)),
+        min_name_words=int(data.get("min_name_words", default.min_name_words)),
+        min_name_chars=int(data.get("min_name_chars", default.min_name_chars)),
+        fuzzy_min_words=int(data.get("fuzzy_min_words", default.fuzzy_min_words)),
+        fuzzy_threshold=float(data.get("fuzzy_threshold", default.fuzzy_threshold)),
+        fuzzy_token_overlap=float(data.get("fuzzy_token_overlap", default.fuzzy_token_overlap)),
     )

@@ -2,14 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings, get_settings
+from app.config import PROJECT_ROOT, Settings, absolute_sqlite_url, get_settings
 
 
 def test_defaults_keep_api_on_localhost() -> None:
     settings = Settings(_env_file=None)
 
-    assert settings.database_url == "sqlite:///data/iso.db"
-    assert settings.documents_dir == Path("data/documents")
+    assert settings.database_url == f"sqlite:///{(PROJECT_ROOT / 'data/iso.db').as_posix()}"
+    assert settings.documents_dir == PROJECT_ROOT / "data/documents"
     assert settings.api_host == "127.0.0.1"
     assert settings.max_depth == 10
     assert settings.default_depth == 2
@@ -22,9 +22,62 @@ def test_environment_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 
     settings = get_settings()
 
-    assert settings.database_url == "sqlite:///otra.db"
+    assert settings.database_url == f"sqlite:///{(PROJECT_ROOT / 'otra.db').as_posix()}"
     assert settings.max_depth == 4
     assert settings.cors_origin_list == ["http://a:1", "http://b:2"]
+
+
+def test_project_root_is_the_repository() -> None:
+    assert (PROJECT_ROOT / "pyproject.toml").is_file()
+
+
+def test_paths_do_not_depend_on_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ISO_DOCUMENTS_DIR", "otra/carpeta")
+    monkeypatch.setenv("ISO_LOG_DIR", "otros/logs")
+    from_root = Settings(_env_file=None)
+
+    monkeypatch.chdir(tmp_path)
+    elsewhere = Settings(_env_file=None)
+
+    assert elsewhere.database_url == from_root.database_url
+    assert elsewhere.documents_dir == PROJECT_ROOT / "otra/carpeta"
+    assert elsewhere.log_dir == PROJECT_ROOT / "otros/logs"
+
+
+def test_env_file_is_read_from_the_repository() -> None:
+    assert Settings.model_config["env_file"] == PROJECT_ROOT / ".env"
+
+
+def test_absolute_paths_are_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ISO_DOCUMENTS_DIR", str(tmp_path))
+
+    assert Settings(_env_file=None).documents_dir == tmp_path
+
+
+def test_log_dir_can_stay_disabled() -> None:
+    assert Settings(_env_file=None, log_dir=None).log_dir is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "sqlite:///:memory:",
+        "sqlite://",
+        "sqlite:///C:/datos/iso.db",
+        "sqlite:////var/lib/iso.db",
+        "postgresql://host/iso",
+    ],
+)
+def test_absolute_sqlite_url_keeps_non_relative_urls(url: str) -> None:
+    assert absolute_sqlite_url(url) == url
+
+
+def test_absolute_sqlite_url_keeps_query_and_driver() -> None:
+    expected = f"sqlite+pysqlite:///{(PROJECT_ROOT / 'a/b.db').as_posix()}?timeout=5"
+
+    assert absolute_sqlite_url("sqlite+pysqlite:///a/b.db?timeout=5") == expected
 
 
 def test_depth_must_be_positive() -> None:

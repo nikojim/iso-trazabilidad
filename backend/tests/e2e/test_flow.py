@@ -158,24 +158,37 @@ def test_manual_acceptance_case_through_the_api(api: TestClient) -> None:
         "ok",
         "23",
     )
-    every = refs["outgoing"] + refs["unresolved"]
+
+    def section(items: list[dict]) -> list[dict]:
+        return [r for r in items if r["origin"] == "section"]
+
+    every = section(refs["outgoing"] + refs["unresolved"])
     assert {r["code"] for r in every} == ACCEPTANCE_CODES  # 35 relaciones
     assert sum(r["occurrence_count"] for r in every) == 36
     assert sum(r["group"] == "procedimientos" for r in every) == 8
-    assert {(r["norma"], r["code"]) for r in refs["outgoing"]} == {
+    assert {(r["norma"], r["code"]) for r in section(refs["outgoing"])} == {
         ("Calidad", "ES-SGC-001"),
         ("Calidad", "LC-SGC-500"),
         ("Calidad", "PR-SGG-101"),
         ("Servicios", "PO-SGS-615"),  # referencia entre normas
     }
-    pr = next(r for r in refs["outgoing"] if r["code"] == "PR-SGG-101")
+    pr = next(r for r in section(refs["outgoing"]) if r["code"] == "PR-SGG-101")
     assert (pr["group"], pr["occurrence_count"]) == ("procedimientos", 2)
-    # Nada fuera de REFERENCIAS: ni §3, ni HISTORIAL, ni DEFINICIONES, ni DESCRIPCIÓN.
+    # Nada fuera de REFERENCIAS entra como referencia de sección: ni §3, ni HISTORIAL, ni
+    # DEFINICIONES, ni DESCRIPCIÓN.
     assert "AC-AFP-698" not in {r["code"] for r in every}
-    assert [(r["norma"], r["code"], r["cross_norma"]) for r in refs["incoming"]] == [
+    assert [(r["norma"], r["code"], r["cross_norma"]) for r in section(refs["incoming"])] == [
         ("Calidad", "PR-SGG-101", False),
         ("Servicios", "PO-SGS-615", True),
     ]
+    # Esas menciones del cuerpo quedan como referencias textuales, con su página.
+    textual = {
+        r["code"]: r for r in refs["outgoing"] + refs["unresolved"] if r["origin"] == "textual"
+    }
+    assert {"ES-SGG-547", "ES-SGC-100", "ES-SGG-597", "AC-AFP-698", "ES-SGS-547"} <= set(textual)
+    assert textual["AC-AFP-698"]["occurrences"][0]["page_number"] == 4
+    assert textual["AC-AFP-698"]["declared_in_section"] is False
+    assert textual["ES-SGG-547"]["declared_in_section"] is True
 
 
 def test_document_states(api: TestClient) -> None:

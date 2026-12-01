@@ -38,6 +38,8 @@ class RunMode(StrEnum):
     FULL = "full"
     INCREMENTAL = "incremental"
     SINGLE = "single"
+    TEXTUAL = "textual"  # solo re-escaneo de referencias textuales (escanear-textuales)
+    VALIDATION = "validation"  # validación contra una lista maestra
 
 
 class RunStatus(StrEnum):
@@ -52,3 +54,35 @@ class Severity(StrEnum):
     INFO = "info"
     WARNING = "warning"
     ERROR = "error"
+
+
+class ReferenceOrigin(StrEnum):
+    """De dónde sale una relación: la sección REFERENCIAS o una mención en el cuerpo."""
+
+    SECTION = "section"
+    TEXTUAL = "textual"
+
+
+class Confidence(StrEnum):
+    """Confianza de una referencia textual (las de sección no llevan confianza)."""
+
+    HIGH = "alta"
+    MEDIUM = "media"
+    LOW = "baja"
+
+    @property
+    def rank(self) -> int:
+        return _CONFIDENCE_RANK[self]
+
+
+_CONFIDENCE_RANK = {Confidence.LOW: 1, Confidence.MEDIUM: 2, Confidence.HIGH: 3}
+
+
+class MatchKind(StrEnum):
+    """Cómo se reconoció una mención textual."""
+
+    CODE = "codigo"
+    NAME = "nombre"
+    ALIAS = "alias"
+    CODE_AND_NAME = "codigo+nombre"
+    FUZZY_NAME = "nombre_aproximado"

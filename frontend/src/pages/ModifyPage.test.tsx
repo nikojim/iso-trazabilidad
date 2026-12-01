@@ -174,6 +174,24 @@ describe('ModifyPage', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('code=MC-SGG-435&norma=B')
   })
 
+  it('exporta en CSV la misma lista que muestra', async () => {
+    renderApp('/modify?code=MC-SGG-435&norma=A&depth=2')
+
+    expect(await screen.findByRole('link', { name: 'Exportar CSV' })).toHaveAttribute(
+      'href',
+      '/api/documents/MC-SGG-435/related.csv?norma=A&depth=2',
+    )
+  })
+
+  it('con el interruptor, el CSV incluye quién lo cita', async () => {
+    renderApp('/modify?code=MC-SGG-435&norma=A&citers=1')
+
+    expect(await screen.findByRole('link', { name: 'Exportar CSV' })).toHaveAttribute(
+      'href',
+      '/api/documents/MC-SGG-435/related.csv?norma=A&depth=1&citers=true',
+    )
+  })
+
   it('pide la norma si el código es documento en varias', async () => {
     renderApp('/modify?code=MC-SGG-435')
 
@@ -185,5 +203,21 @@ describe('ModifyPage', () => {
 
     expect(await screen.findByText(/Elija el documento que va a modificar/)).toBeInTheDocument()
     expect(requests.some((url) => url.pathname.endsWith('/dependencies'))).toBe(false)
+  })
+
+  it('el interruptor de textuales se envía a la API y al CSV', async () => {
+    const user = userEvent.setup()
+    renderApp('/modify?code=MC-SGG-435&norma=A')
+    await screen.findByRole('table', { name: 'Citados directamente' })
+
+    await user.click(screen.getByRole('switch', { name: 'Incluir referencias textuales' }))
+
+    expect(screen.getByTestId('location')).toHaveTextContent('textual=0')
+    await screen.findByRole('table', { name: 'Citados directamente' })
+    const call = requests.filter((url) => url.pathname.endsWith('/dependencies')).at(-1)!
+    expect(call.searchParams.getAll('origins')).toEqual(['section'])
+    expect(screen.getByRole('link', { name: 'Exportar CSV' }).getAttribute('href')).toContain(
+      'origins=section',
+    )
   })
 })

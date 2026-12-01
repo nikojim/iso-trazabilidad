@@ -6,14 +6,24 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.ingestion.codes import split_code
-from app.models import Document, DocumentReference, IngestionRun, QualityIssue
+from app.models import (
+    Confidence,
+    Document,
+    DocumentReference,
+    ExternalReference,
+    IngestionRun,
+    QualityIssue,
+    ReferenceOrigin,
+)
 from app.schemas.documents import (
     DocumentDetail,
     DocumentSummary,
+    ExternalReferenceOut,
     IssueOut,
     OccurrenceOut,
     ReferenceItem,
     ReferencesResponse,
+    StandardCitationOut,
 )
 from app.schemas.graph import RunOut, UnresolvedOut
 from app.services import queries
@@ -79,23 +89,34 @@ def resolve_node(session: Session, code: str, norma: str | None) -> str:
 # ----------------------------------------------------------------------------- documentos
 
 
-def _with_counts() -> Select[tuple[Document, int, int]]:
-    outgoing = (
+def _count(column: object, origin: ReferenceOrigin) -> object:
+    return (
         select(func.count())
-        .where(DocumentReference.source_document_id == Document.id)
+        .where(column == Document.id, DocumentReference.origin == origin)
         .correlate(Document)
         .scalar_subquery()
     )
-    incoming = (
-        select(func.count())
-        .where(DocumentReference.target_document_id == Document.id)
-        .correlate(Document)
-        .scalar_subquery()
+
+
+def _with_counts() -> Select[tuple[Document, int, int, int, int]]:
+    """Documento con sus conteos de relaciones: de la sección y de menciones en el cuerpo."""
+    source, target = DocumentReference.source_document_id, DocumentReference.target_document_id
+    return select(
+        Document,
+        _count(source, ReferenceOrigin.SECTION).label("outgoing"),  # type: ignore[attr-defined]
+        _count(target, ReferenceOrigin.SECTION).label("incoming"),  # type: ignore[attr-defined]
+        _count(source, ReferenceOrigin.TEXTUAL).label("textual_out"),  # type: ignore[attr-defined]
+        _count(target, ReferenceOrigin.TEXTUAL).label("textual_in"),  # type: ignore[attr-defined]
     )
-    return select(Document, outgoing.label("outgoing"), incoming.label("incoming"))
 
 
-def _summary(document: Document, outgoing: int, incoming: int) -> DocumentSummary:
+def _summary(
+    document: Document,
+    outgoing: int,
+    incoming: int,
+    textual_outgoing: int = 0,
+    textual_incoming: int = 0,
+) -> DocumentSummary:
     return DocumentSummary(
         norma=document.norma,
         code=document.code,
@@ -108,6 +129,8 @@ def _summary(document: Document, outgoing: int, incoming: int) -> DocumentSummar
         is_active=document.is_active,
         outgoing_count=outgoing,
         incoming_count=incoming,
+        textual_outgoing_count=textual_outgoing,
+        textual_incoming_count=textual_incoming,
     )
 
 
@@ -171,12 +194,13 @@ def get_document(session: Session, norma: str | None, code: str) -> DocumentDeta
     )
     if row is None:
         raise CodeNotFoundError(f"{code} no es un documento (solo está citado)")
-    document, outgoing, incoming = row
+    document, outgoing, incoming, textual_outgoing, textual_incoming = row
     unresolved = (
         session.scalar(
             select(func.count()).where(
                 DocumentReference.source_document_id == document.id,
                 DocumentReference.target_document_id.is_(None),
+                DocumentReference.origin == ReferenceOrigin.SECTION,
             )
         )
         or 0
@@ -186,7 +210,7 @@ def get_document(session: Session, norma: str | None, code: str) -> DocumentDeta
         .where(QualityIssue.document_id == document.id, QualityIssue.resolved_at.is_(None))
         .order_by(QualityIssue.id)
     )
-    summary = _summary(document, outgoing, incoming)
+    summary = _summary(document, outgoing, incoming, textual_outgoing, textual_incoming)
     return DocumentDetail(
         **summary.model_dump(),
         file_path=document.file_path,
@@ -210,12 +234,18 @@ def _occurrences(reference: DocumentReference) -> list[OccurrenceOut]:
         OccurrenceOut(
             group=o.group_name,
             page_number=o.page_number,
+            page_estimated=o.page_estimated,
             paragraph_index=o.paragraph_index,
             table_index=o.table_index,
             row_index=o.row_index,
             cell_index=o.cell_index,
             raw_text=o.raw_text,
             evidence_excerpt=o.evidence_excerpt,
+            matched_by=o.matched_by,
+            confidence=o.confidence.value if o.confidence else None,
+            trigger=o.trigger,
+            section_heading=o.section_heading,
+            target_section=o.target_section,
         )
         for o in reference.occurrences
     ]
@@ -229,7 +259,9 @@ def _item(
     norma: str | None,
     cross_norma: bool = False,
     candidate_normas: list[str] | None = None,
+    declared: set[tuple[int, str]] | None = None,
 ) -> ReferenceItem:
+    textual = reference.origin is ReferenceOrigin.TEXTUAL
     return ReferenceItem(
         code=code,
         norma=norma,
@@ -243,10 +275,49 @@ def _item(
         has_mixed_groups=reference.has_mixed_groups,
         occurrence_count=reference.occurrence_count,
         occurrences=_occurrences(reference),
+        origin=reference.origin.value,
+        confidence=reference.confidence.value if textual and reference.confidence else None,
+        declared_in_section=(
+            (reference.source_document_id, reference.target_code) in (declared or set())
+            if textual
+            else None
+        ),
     )
 
 
-def references_of(session: Session, norma: str | None, code: str) -> ReferencesResponse:
+def _wanted(
+    reference: DocumentReference,
+    origins: frozenset[ReferenceOrigin] | None,
+    min_confidence: Confidence,
+) -> bool:
+    if origins is not None and reference.origin not in origins:
+        return False
+    if reference.origin is ReferenceOrigin.TEXTUAL:
+        return (reference.confidence or Confidence.LOW).rank >= min_confidence.rank
+    return True
+
+
+def _declared_pairs(session: Session, source_ids: set[int]) -> set[tuple[int, str]]:
+    """Pares (origen, código) declarados en REFERENCIAS, para marcar menciones no declaradas."""
+    if not source_ids:
+        return set()
+    rows = session.execute(
+        select(DocumentReference.source_document_id, DocumentReference.target_code).where(
+            DocumentReference.source_document_id.in_(source_ids),
+            DocumentReference.origin == ReferenceOrigin.SECTION,
+        )
+    ).all()
+    return {(source_id, code) for source_id, code in rows}
+
+
+def references_of(
+    session: Session,
+    norma: str | None,
+    code: str,
+    *,
+    origins: frozenset[ReferenceOrigin] | None = None,
+    min_confidence: Confidence = Confidence.LOW,
+) -> ReferencesResponse:
     document = (
         session.scalar(
             select(Document)
@@ -266,9 +337,13 @@ def references_of(session: Session, norma: str | None, code: str) -> ReferencesR
     outgoing: list[ReferenceItem] = []
     unresolved: list[ReferenceItem] = []
     if document is not None:
-        references = sorted(document.outgoing_references, key=lambda r: r.target_code)
+        references = sorted(
+            (r for r in document.outgoing_references if _wanted(r, origins, min_confidence)),
+            key=lambda r: (r.origin.value != "section", r.target_code),
+        )
         pending = [r.target_code for r in references if r.target_document is None]
         candidates = active_candidates(session, pending)
+        declared = _declared_pairs(session, {document.id})
         for reference in references:
             target = reference.target_document
             if target is not None:
@@ -279,6 +354,7 @@ def references_of(session: Session, norma: str | None, code: str) -> ReferencesR
                         target.title,
                         norma=target.norma,
                         cross_norma=target.norma != document.norma,
+                        declared=declared,
                     )
                 )
             else:
@@ -291,6 +367,7 @@ def references_of(session: Session, norma: str | None, code: str) -> ReferencesR
                         reference.target_title_hint,
                         norma=None,
                         candidate_normas=normas,
+                        declared=declared,
                     )
                 )
 
@@ -309,6 +386,12 @@ def references_of(session: Session, norma: str | None, code: str) -> ReferencesR
         incoming_query = incoming_query.where(
             DocumentReference.target_code == code, DocumentReference.target_document_id.is_(None)
         )
+    incoming_rows = [
+        (reference, src)
+        for reference, src in session.execute(incoming_query).all()
+        if _wanted(reference, origins, min_confidence)
+    ]
+    incoming_declared = _declared_pairs(session, {src.id for _, src in incoming_rows})
     incoming = [
         _item(
             reference,
@@ -316,8 +399,12 @@ def references_of(session: Session, norma: str | None, code: str) -> ReferencesR
             src.title,
             norma=src.norma,
             cross_norma=document is not None and src.norma != document.norma,
+            declared=incoming_declared,
         )
-        for reference, src in session.execute(incoming_query).all()
+        for reference, src in sorted(
+            incoming_rows,
+            key=lambda row: (row[0].origin.value != "section", row[1].norma, row[1].code),
+        )
     ]
     return ReferencesResponse(
         norma=document.norma if document is not None else None,
@@ -327,6 +414,77 @@ def references_of(session: Session, norma: str | None, code: str) -> ReferencesR
         unresolved=unresolved,
         incoming=incoming,
     )
+
+
+def _external_out(reference: ExternalReference) -> ExternalReferenceOut:
+    return ExternalReferenceOut(
+        standard=reference.standard,
+        year=reference.year,
+        clause=reference.clause,
+        norma_link=reference.norma_link,
+        page_number=reference.page_number,
+        page_estimated=reference.page_estimated,
+        section_heading=reference.section_heading,
+        raw_text=reference.raw_text,
+        evidence_excerpt=reference.evidence_excerpt,
+    )
+
+
+def external_references_of(
+    session: Session, norma: str | None, code: str
+) -> list[ExternalReferenceOut]:
+    if norma is None:
+        raise CodeNotFoundError(f"{code} no es un documento (solo está citado)")
+    document = session.scalar(
+        select(Document).where(Document.norma == norma, Document.code == code)
+    )
+    if document is None:
+        raise CodeNotFoundError(f"{code} no es un documento de la norma {norma!r}")
+    return [_external_out(reference) for reference in document.external_references]
+
+
+def standard_citations(
+    session: Session,
+    *,
+    standard: str | None,
+    clause: str | None,
+    norma: str | None,
+) -> list[StandardCitationOut]:
+    """Documentos que citan una norma externa (y, si se indica, una cláusula y sus subcláusulas):
+    posibles documentos a revisar si cambia esa norma."""
+    check_norma(session, norma)
+    query = (
+        select(ExternalReference, Document)
+        .join(Document, ExternalReference.document_id == Document.id)
+        .where(Document.is_active.is_(True))
+        .order_by(
+            ExternalReference.standard,
+            ExternalReference.clause,
+            Document.norma,
+            Document.code,
+            ExternalReference.ordinal,
+        )
+    )
+    if standard:
+        compact = standard.replace(" ", "").upper()
+        query = query.where(
+            func.upper(func.replace(ExternalReference.standard, " ", "")) == compact
+        )
+    if clause:
+        query = query.where(
+            or_(ExternalReference.clause == clause, ExternalReference.clause.like(f"{clause}.%"))
+        )
+    if norma:
+        query = query.where(Document.norma == norma)
+    return [
+        StandardCitationOut(
+            **_external_out(reference).model_dump(),
+            norma=document.norma,
+            code=document.code,
+            title=document.title,
+        )
+        for reference, document in session.execute(query).all()
+    ]
 
 
 def unresolved_list(session: Session, norma: str | None, query: str | None) -> list[UnresolvedOut]:

@@ -82,6 +82,43 @@ def test_impact_csv_file(env: Path) -> None:
     ]
 
 
+def test_related_table(env: Path) -> None:
+    output = invoke("related", "PR-SGG-101", "--depth", "2")
+
+    assert "Documentos relacionados con A/PR-SGG-101 — profundidad 2" in output
+    assert "Cita: 1 directos · 1 indirectos" in output
+    assert "PR-SGG-101 → MC-SGG-435 → ES-SGC-001" in output
+    assert "Lo citan" not in output
+
+
+def test_related_with_citers_json(env: Path) -> None:
+    payload = json.loads(invoke("related", "MC-SGG-435", "-n", "A", "--citers", "--format", "json"))
+
+    assert (payload["root_norma"], payload["root_code"]) == ("A", "MC-SGG-435")
+    assert [i["code"] for i in payload["cites"]["direct"]] == ["ES-SGC-001"]
+    assert [i["code"] for i in payload["cited_by"]["direct"]] == ["PR-SGG-101"]
+    assert "Posibles documentos a revisar" in payload["cited_by"]["disclaimer"]
+
+
+def test_related_csv_file(env: Path) -> None:
+    target = env / "relacionados.csv"
+
+    invoke("related", "MC-SGG-435", "-n", "A", "--citers", "--format", "csv", "-o", str(target))
+
+    rows = list(csv.reader(io.StringIO(target.read_text("utf-8-sig")), delimiter=";"))
+    assert [(row[4], row[5], row[6]) for row in rows[2:]] == [
+        ("cita", "A", "ES-SGC-001"),
+        ("lo cita", "A", "PR-SGG-101"),
+    ]
+
+
+def test_related_errors(env: Path) -> None:
+    several = runner.invoke(app, ["related", "MC-SGG-435"])
+    assert several.exit_code == 2 and "varias normas (A, B)" in several.output
+    bad_format = runner.invoke(app, ["related", "PR-SGG-101", "--format", "xml"])
+    assert bad_format.exit_code == 2 and "--format" in bad_format.output
+
+
 def test_impact_requires_norma_when_code_is_in_several(env: Path) -> None:
     result = runner.invoke(app, ["impact", "MC-SGG-435"])
 

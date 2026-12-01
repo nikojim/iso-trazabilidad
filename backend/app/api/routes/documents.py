@@ -9,14 +9,23 @@ from fastapi.responses import Response
 from app.api.deps import (
     DEFAULT_PAGE_SIZE,
     CacheDep,
+    MinConfidenceQuery,
     NormaQuery,
+    OriginsQuery,
     PageDep,
     PageSizeDep,
     SessionDep,
     SettingsDep,
+    origin_set,
 )
+from app.models import Confidence
 from app.schemas.common import ErrorResponse, Page
-from app.schemas.documents import DocumentDetail, DocumentSummary, ReferencesResponse
+from app.schemas.documents import (
+    DocumentDetail,
+    DocumentSummary,
+    ExternalReferenceOut,
+    ReferencesResponse,
+)
 from app.schemas.graph import RootOut, TraversalItemOut, TraversalResponse, TraversalSummary
 from app.services import catalog
 from app.services.graph import GraphFilters
@@ -25,6 +34,7 @@ from app.services.impact import (
     dependencies_of,
     impact_to_csv,
     impacted_by,
+    related_to_csv,
 )
 
 router = APIRouter(prefix="/documents", tags=["documentos"])
@@ -85,10 +95,23 @@ def references(
     code: str,
     norma: NormaQuery = None,
     group: Annotated[str | None, Query(description="Solo este grupo")] = None,
+    origins: OriginsQuery = None,
+    min_confidence: MinConfidenceQuery = Confidence.LOW,
 ) -> ReferencesResponse:
-    """Salientes (lo que cita), pendientes (citados sin documento) y entrantes (quién lo cita)."""
+    """Salientes (lo que cita), pendientes (citados sin documento) y entrantes (quién lo cita).
+
+    Cada ítem indica su origen: la sección REFERENCIAS (``section``) o una mención en el cuerpo
+    del texto (``textual``, con su confianza). Por defecto se devuelven todas las menciones,
+    también las de confianza baja («posibles menciones»).
+    """
     code = catalog.normalize_code(code)
-    result = catalog.references_of(session, catalog.resolve_norma(session, code, norma), code)
+    result = catalog.references_of(
+        session,
+        catalog.resolve_norma(session, code, norma),
+        code,
+        origins=origin_set(origins),
+        min_confidence=min_confidence,
+    )
     if group:
         result.outgoing = [r for r in result.outgoing if r.group == group]
         result.unresolved = [r for r in result.unresolved if r.group == group]
@@ -105,11 +128,17 @@ def _traverse(
     depth: int | None,
     types: list[str] | None,
     groups: list[str] | None,
+    origins: list[str] | None = None,
+    min_confidence: Confidence = Confidence.MEDIUM,
     *,
     impact: bool,
 ) -> TraversalResult:
     node = catalog.resolve_node(session, catalog.normalize_code(code), norma)
-    filters = GraphFilters(groups=frozenset(groups) if groups else None)
+    filters = GraphFilters(
+        groups=frozenset(groups) if groups else None,
+        origins=origin_set(origins),
+        min_confidence=min_confidence,
+    )
     traverse = impacted_by if impact else dependencies_of
     return traverse(
         cache.get(session, filters),
@@ -133,6 +162,7 @@ def _response(result: TraversalResult) -> TraversalResponse:
                 relation=i.relation,
                 path=list(i.path),
                 resolved=i.resolved,
+                via_textual=i.via_textual,
             )
             for i in selected
         ]
@@ -164,12 +194,13 @@ def impact(
     depth: int | None = None,
     types: TypesQuery = None,
     groups: GroupsQuery = None,
+    origins: OriginsQuery = None,
+    min_confidence: MinConfidenceQuery = Confidence.MEDIUM,
 ) -> TraversalResponse:
     """Posibles documentos a revisar si cambia ``code``: quienes lo citan, directa o
     indirectamente, con la ruta que explica cada caso."""
-    return _response(
-        _traverse(session, settings, cache, code, norma, depth, types, groups, impact=True)
-    )
+    args = (session, settings, cache, code, norma, depth, types, groups, origins, min_confidence)
+    return _response(_traverse(*args, impact=True))
 
 
 @router.get(
@@ -186,12 +217,46 @@ def impact_csv(
     depth: int | None = None,
     types: TypesQuery = None,
     groups: GroupsQuery = None,
+    origins: OriginsQuery = None,
+    min_confidence: MinConfidenceQuery = Confidence.MEDIUM,
 ) -> Response:
     """El mismo impacto en CSV para Excel (UTF-8 con BOM, separador ``;``)."""
-    result = _traverse(session, settings, cache, code, norma, depth, types, groups, impact=True)
-    filename = f"impacto-{result.root_code}.csv"
+    args = (session, settings, cache, code, norma, depth, types, groups, origins, min_confidence)
+    result = _traverse(*args, impact=True)
+    return _csv_response(impact_to_csv(result), f"impacto-{result.root_code}.csv")
+
+
+@router.get(
+    "/{code}/related.csv",
+    responses={**ERRORS, 200: {"content": {"text/csv": {}}}},
+    response_class=Response,
+)
+def related_csv(
+    session: SessionDep,
+    settings: SettingsDep,
+    cache: CacheDep,
+    code: str,
+    norma: NormaQuery = None,
+    depth: int | None = None,
+    citers: Annotated[
+        bool, Query(description="Agregar quienes lo citan (posibles documentos a revisar)")
+    ] = False,
+    types: TypesQuery = None,
+    groups: GroupsQuery = None,
+    origins: OriginsQuery = None,
+    min_confidence: MinConfidenceQuery = Confidence.MEDIUM,
+) -> Response:
+    """Documentos relacionados en CSV para Excel (UTF-8 con BOM, separador ``;``): los que
+    ``code`` cita, directa o indirectamente, y con ``citers=true`` también quienes lo citan."""
+    args = (session, settings, cache, code, norma, depth, types, groups, origins, min_confidence)
+    cites = _traverse(*args, impact=False)
+    cited_by = _traverse(*args, impact=True) if citers else None
+    return _csv_response(related_to_csv(cites, cited_by), f"relacionados-{cites.root_code}.csv")
+
+
+def _csv_response(text: str, filename: str) -> Response:
     return Response(
-        content=impact_to_csv(result).encode("utf-8"),
+        content=text.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"},
     )
@@ -207,8 +272,22 @@ def dependencies(
     depth: int | None = None,
     types: TypesQuery = None,
     groups: GroupsQuery = None,
+    origins: OriginsQuery = None,
+    min_confidence: MinConfidenceQuery = Confidence.MEDIUM,
 ) -> TraversalResponse:
     """Documentos que ``code`` cita, directa o indirectamente."""
-    return _response(
-        _traverse(session, settings, cache, code, norma, depth, types, groups, impact=False)
+    args = (session, settings, cache, code, norma, depth, types, groups, origins, min_confidence)
+    return _response(_traverse(*args, impact=False))
+
+
+@router.get(
+    "/{code}/external-references", response_model=list[ExternalReferenceOut], responses=ERRORS
+)
+def external_references(
+    session: SessionDep, code: str, norma: NormaQuery = None
+) -> list[ExternalReferenceOut]:
+    """Citas a normas externas (ISO 9001:2015 §7.5.3…) encontradas en el cuerpo del documento."""
+    code = catalog.normalize_code(code)
+    return catalog.external_references_of(
+        session, catalog.resolve_norma(session, code, norma), code
     )

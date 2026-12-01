@@ -14,10 +14,10 @@ def test_db_init_is_idempotent(db_url: str, monkeypatch: pytest.MonkeyPatch) -> 
     second = runner.invoke(app, ["db", "init"])
 
     assert first.exit_code == 0, first.output
-    assert "Base migrada de vacía a 0005" in first.output
+    assert "Base migrada de vacía a 0006" in first.output
     assert second.exit_code == 0, second.output
-    assert "ya está en la versión 0005" in second.output
-    assert migrate.current_revision(db_url) == "0005"
+    assert "ya está en la versión 0006" in second.output
+    assert migrate.current_revision(db_url) == "0006"
 
 
 def test_db_without_subcommand_shows_help() -> None:

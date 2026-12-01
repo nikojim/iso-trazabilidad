@@ -15,6 +15,7 @@ EXPECTED_TABLES = {
     "ingestion_runs",
     "quality_issues",
     "meta",
+    "external_references",
 }
 
 
@@ -167,6 +168,33 @@ def test_0004_downgrade_is_refused_with_xls(db_url: str, make_document) -> None:
     assert migrate.current_revision(db_url) == "0004"
 
 
+def test_0006_downgrade_is_refused_with_textual_references(db_url: str, make_document) -> None:  # type: ignore[no-untyped-def]
+    from app.db.session import make_session_factory
+    from app.models import Confidence, DocumentReference, ReferenceOrigin
+
+    migrate.upgrade(db_url)
+    engine = create_db_engine(db_url)
+    try:
+        with make_session_factory(engine)() as session, session.begin():
+            document = make_document("PR-SGG-000")
+            document.outgoing_references.append(
+                DocumentReference(
+                    target_code="PR-SGG-101",
+                    origin=ReferenceOrigin.TEXTUAL,
+                    confidence=Confidence.MEDIUM,
+                    group_name="cuerpo",
+                    occurrence_count=1,
+                )
+            )
+            session.add(document)
+    finally:
+        engine.dispose()
+
+    with pytest.raises(RuntimeError, match="textuales"):
+        migrate.downgrade(db_url, "0005")
+    assert migrate.current_revision(db_url) == "0006"
+
+
 def test_orm_models_match_migrated_schema(db_url: str) -> None:
     migrate.upgrade(db_url)
     engine = create_db_engine(db_url)
@@ -197,5 +225,8 @@ def test_required_indexes_exist(db_url: str) -> None:
     assert "ix_documents_norma" in doc_indexes
     assert "ix_document_references_target_code" in ref_indexes
     assert "ix_document_references_target_document_id" in ref_indexes
-    # El índice único (source_document_id, target_code) cubre las búsquedas por origen.
-    assert [u["column_names"] for u in ref_uniques] == [["source_document_id", "target_code"]]
+    # El índice único (source_document_id, target_code, origin) cubre las búsquedas por origen:
+    # un mismo destino puede citarse en REFERENCIAS y además mencionarse en el cuerpo.
+    assert [u["column_names"] for u in ref_uniques] == [
+        ["source_document_id", "target_code", "origin"]
+    ]

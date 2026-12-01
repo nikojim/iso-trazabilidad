@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.errors import register_error_handlers
-from app.api.routes import documents, graphs, quality
+from app.api.routes import documents, graphs, quality, textual
 from app.config import Settings, get_settings
 from app.db import migrate
 from app.db.session import get_engine, make_session_factory
@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
     )
     register_error_handlers(app)
-    for router in (graphs.router, documents.router, quality.router):
+    for router in (graphs.router, documents.router, quality.router, textual.router):
         app.include_router(router, prefix="/api")
     return app
 

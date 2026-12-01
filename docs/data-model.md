@@ -1,6 +1,6 @@
 # ISO Trace — Modelo de datos
 
-SQLite es la única fuente de verdad. Cada conexión activa `PRAGMA foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=5000` y `synchronous=NORMAL`. El esquema se crea y actualiza con Alembic (`backend/migrations/`, revisión actual `0004`) mediante `iso-trace db init`.
+SQLite es la única fuente de verdad. Cada conexión activa `PRAGMA foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=5000` y `synchronous=NORMAL`. El esquema se crea y actualiza con Alembic (`backend/migrations/`, revisión actual `0006`) mediante `iso-trace db init`.
 
 ```mermaid
 erDiagram
@@ -59,6 +59,8 @@ Relación lógica única **origen → código citado**: el origen cita al destin
 
 `UNIQUE(source_document_id, target_code)`: un código citado dos veces produce **una** relación con dos ocurrencias, no dos aristas. El tipo del destino sale del prefijo del código y es independiente del grupo.
 
+**Origen** (revisión `0006`): `origin` es `section` (sección REFERENCIAS) o `textual` (mención en el cuerpo del texto) y `confidence` (`alta`, `media`, `baja`) la lleva solo una textual. La unicidad es `UNIQUE(source_document_id, target_code, origin)`: si A cita a B en REFERENCIAS y además lo menciona en su cuerpo, hay dos filas (una por origen). Una textual tiene `group_name = "cuerpo"`.
+
 ### `reference_occurrences`
 
 Evidencia de cada aparición del código en la sección REFERENCIAS.
@@ -73,6 +75,12 @@ Evidencia de cada aparición del código en la sección REFERENCIAS.
 | `raw_text` | Token tal como se leyó (`[ es‑sgc–001 ]`) |
 | `evidence_excerpt` | Línea donde aparece |
 
+En las menciones textuales, además: `page_estimated` (la página de un DOCX es una estimación), `matched_by` (`codigo`, `nombre`, `alias`, `codigo+nombre`, `nombre_aproximado`), `confidence`, `trigger` (frase de contexto, por ejemplo «según»), `section_heading` (encabezado bajo el que aparece) y `target_section` (sección citada del destino, «5.2»). `page_estimated` también se completa en las ocurrencias de sección de un DOCX.
+
+### `external_references`
+
+Citas a normas externas en el cuerpo del documento (`ISO 9001:2015, cláusula 7.5.3`): `document_id` (CASCADE), `standard` (índice), `year`, `clause` (índice), `norma_link` (norma del corpus con ese nombre, si existe), `ordinal`, `page_number`, `page_estimated`, `paragraph_index`, `raw_text`, `evidence_excerpt` y `section_heading`. Se reemplazan junto con las referencias textuales.
+
 ### `ingestion_runs`
 
 Una corrida de la CLI.
@@ -81,12 +89,20 @@ Una corrida de la CLI.
 - **Estado:** `running`, `completed`, `completed_with_errors`, `failed` o `interrupted`.
 - **Contadores:** `processed`, `skipped`, `error`, `warning`, `new`, `updated`, `missing`, `no_section`, `unsupported_skipped` y `root_files`.
 - **Referencias:** `references_count` y `occurrences_count` (de los documentos publicados en la corrida), `duplicate_references_count` (relaciones citadas más de una vez en su sección) y `unresolved_count` (pendientes en todo el grafo al terminar).
+- **Textuales:** `textual_scanned_count`, `textual_references_count`, `textual_occurrences_count` y `external_references_count`.
+- **Modos** además de `full`, `incremental` y `single`: `textual` (`iso-trace escanear-textuales`) y `validation` (`iso-trace validar-lista-maestra`).
 - **Log:** `log_path`, el archivo con el detalle de la corrida (`ISO_LOG_DIR`).
 - **Opciones:** `options_json`.
 
 ### `quality_issues`
 
 Incidencias detectadas durante la ingesta. Columnas: `run_id`, `document_id` (SET NULL), `file_path`, `code`, `issue_type` (texto libre, para agregar tipos sin migrar), `severity`, `message`, `details_json`, `created_at` y `resolved_at`. Al reprocesar un documento se cierran sus incidencias abiertas anteriores. Índice: `(issue_type, resolved_at)`.
+
+Las incidencias del escaneo textual (`ambiguous_title_reference`, `textual_scan_skipped`, `textual_read_error`) y de la lista maestra (`master_list_*`) tienen su propio ciclo: la ingesta de un documento no las cierra; las renueva el escaneo textual o la validación correspondiente.
+
+### `documents`: escaneo textual
+
+`textual_fingerprint` (huella del catálogo sin fechas, exclusiones, configuración `[textual]` y reglas del extractor), `textual_sha256` (hash del archivo escaneado) y `textual_scanned_at`. Si cualquiera de los dos primeros no coincide con el actual, el documento se vuelve a escanear.
 
 ### `meta`
 
@@ -120,5 +136,7 @@ Pares clave/valor. `graph_version` se incrementa en cada cambio publicado y sirv
 | `0002` | Grafos por carpeta: `graph_name` derivado de `file_path`, unicidad `(graph_name, code)`, `root_files_count` |
 | `0003` | Grafo único: `graph_name` → `norma` (unicidad `(norma, code)`), `xlsx` y `not_applicable` en los CHECK, contadores de referencias y `log_path` en `ingestion_runs`; re-resuelve las referencias entre normas |
 | `0004` | Planillas `xlsm` y `xls` en el CHECK de `file_format` |
+| `0005` | `documents.extraction_fingerprint` |
+| `0006` | Referencias textuales: `origin` y `confidence` en `document_references` (unicidad con `origin`), evidencia textual en `reference_occurrences`, tabla `external_references`, columnas de escaneo textual en `documents`, contadores y modos `textual`/`validation` en `ingestion_runs`. El downgrade se niega si hay referencias textuales o externas |
 
 Las migraciones usan `render_as_batch=True`, porque SQLite no soporta `ALTER` completo. Como el modo batch recrea las tablas, `migrations/env.py` desactiva `PRAGMA foreign_keys` durante la migración (si no, recrear `documents` dispararía el `ON DELETE CASCADE` y borraría las referencias) y al final verifica `PRAGMA foreign_key_check`. Se prueban con `upgrade head → downgrade base → upgrade head`, y la prueba comprueba que el ORM no difiere del esquema migrado.

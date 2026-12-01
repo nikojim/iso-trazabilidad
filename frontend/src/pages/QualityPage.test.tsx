@@ -50,4 +50,12 @@ describe('QualityPage', () => {
     const table = await screen.findByRole('table', { name: 'Corridas de ingesta' })
     expect(within(table).getByText('ingest-00001-20261026-120000.log')).toBeInTheDocument()
   })
+
+  it('exporta las referencias textuales de la norma elegida', async () => {
+    renderApp('/quality?norma=A')
+
+    expect(
+      await screen.findByRole('link', { name: 'Exportar referencias textuales (CSV)' }),
+    ).toHaveAttribute('href', '/api/references/textual.csv?norma=A')
+  })
 })

@@ -16,6 +16,7 @@ import DownloadIcon from '@mui/icons-material/Download'
 import { Link as RouterLink, useNavigate } from 'react-router'
 import { apiUrl, documentPath } from '../api/client'
 import { useDependencies, useHealth, useImpact } from '../api/hooks'
+import type { Origin } from '../api/types'
 import { DocumentPicker } from '../components/DocumentPicker'
 import { ImpactTable } from '../components/ImpactTable'
 import { PotentialImpactNotice } from '../components/PotentialImpactNotice'
@@ -35,19 +36,24 @@ export function ImpactPage() {
   const mode: Mode = params.get('mode') === 'dependencies' ? 'dependencies' : 'impact'
   const onlyGeneral = params.get('groups') === 'general'
   const groups = onlyGeneral ? ['general'] : undefined
+  // Referencias textuales (menciones en el cuerpo): incluidas salvo `textual=0` en la URL.
+  const includeTextual = params.get('textual') !== '0'
+  const origins: Origin[] | undefined = includeTextual ? undefined : ['section']
 
   const [draftDepth, setDraftDepth] = useState<number | null>(null)
 
-  const query = { code, norma, depth, groups }
+  const query = { code, norma, depth, groups, origins }
   const impact = useImpact({ ...query, code: mode === 'impact' ? code : '' })
   const dependencies = useDependencies({ ...query, code: mode === 'dependencies' ? code : '' })
   const result = mode === 'impact' ? impact : dependencies
   const data = result.data
 
-  const csvHref = apiUrl(documentPath(code, '/impact.csv'), {
+  // Impacto: quién lo cita; dependencias: lo que cita (la misma lista de "Documento a modificar").
+  const csvHref = apiUrl(documentPath(code, mode === 'impact' ? '/impact.csv' : '/related.csv'), {
     norma: data ? data.root.norma : norma,
     depth,
     groups,
+    origins,
   })
 
   return (
@@ -100,6 +106,15 @@ export function ImpactPage() {
               }
               label="Solo referencias generales"
             />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={includeTextual}
+                  onChange={(event) => params.update({ textual: event.target.checked ? null : '0' })}
+                />
+              }
+              label="Incluir referencias textuales"
+            />
           </Stack>
         </Stack>
       </Paper>
@@ -138,11 +153,9 @@ export function ImpactPage() {
               <Button onClick={() => navigate(links.graph(data.root.code, data.root.norma, mode === 'impact' ? 'in' : 'out'))}>
                 Ver grafo
               </Button>
-              {mode === 'impact' ? (
-                <Button variant="contained" startIcon={<DownloadIcon />} href={csvHref} download>
-                  Exportar CSV
-                </Button>
-              ) : null}
+              <Button variant="contained" startIcon={<DownloadIcon />} href={csvHref} download>
+                Exportar CSV
+              </Button>
             </Stack>
           </Stack>
 

@@ -5,10 +5,19 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query
 from sqlalchemy import text
 
-from app.api.deps import CacheDep, NormaQuery, SessionDep, SettingsDep
+from app.api.deps import (
+    CacheDep,
+    MinConfidenceQuery,
+    NormaQuery,
+    OriginsQuery,
+    SessionDep,
+    SettingsDep,
+    origin_set,
+)
 from app.api.errors import GraphTooLargeError
 from app.db import migrate
 from app.db.meta import get_graph_version
+from app.models import Confidence
 from app.schemas.common import ErrorResponse
 from app.schemas.documents import NormaOut
 from app.schemas.graph import (
@@ -91,6 +100,8 @@ def _edge(source: str, target: str, data: dict[str, Any]) -> GraphEdgeOut:
         occurrences=data["occurrences"],
         mixed_groups=data["mixed_groups"],
         cross_norma=data["cross_norma"],
+        origin=data.get("origin", "section"),
+        confidence=data.get("confidence"),
     )
 
 
@@ -108,6 +119,8 @@ def graph_neighborhood(
     ] = "both",
     types: Annotated[list[str] | None, Query(description="Tipos de documento a mostrar")] = None,
     groups: Annotated[list[str] | None, Query(description="Grupos de relación")] = None,
+    origins: OriginsQuery = None,
+    min_confidence: MinConfidenceQuery = Confidence.MEDIUM,
     include_unresolved: bool = True,
     max_nodes: Annotated[int | None, Query(ge=1)] = None,
 ) -> GraphResponse:
@@ -116,7 +129,10 @@ def graph_neighborhood(
     check_depth(depth, settings.max_depth)
     root = resolve_node(session, normalize_code(code), norma)
     filters = GraphFilters(
-        groups=frozenset(groups) if groups else None, include_unresolved=include_unresolved
+        groups=frozenset(groups) if groups else None,
+        include_unresolved=include_unresolved,
+        origins=origin_set(origins),
+        min_confidence=min_confidence,
     )
     full = cache.get(session, filters)
     limit = min(max_nodes or settings.graph_max_nodes, settings.graph_max_nodes)

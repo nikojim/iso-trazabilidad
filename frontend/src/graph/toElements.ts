@@ -38,11 +38,23 @@ function edgeElement(edge: GraphEdge): ElementDefinition {
       target: edge.target,
       group: edge.group,
       occurrences: edge.occurrences,
+      origin: edge.origin,
     },
-    classes: [`group-${edge.group}`, edge.mixed_groups ? 'mixed' : '', edge.cross_norma ? 'cross' : '']
+    classes: [
+      `group-${edge.group}`,
+      edge.mixed_groups ? 'mixed' : '',
+      edge.cross_norma ? 'cross' : '',
+      // section: sección REFERENCIAS · textual: mención en el cuerpo · both: las dos
+      edge.origin !== 'section' ? `origin-${edge.origin}` : '',
+    ]
       .filter(Boolean)
       .join(' '),
   }
+}
+
+/** Sin referencias textuales: quita las aristas que solo vienen de menciones en el cuerpo. */
+export function withoutTextual<T extends { edges: GraphEdge[] }>(graph: T): T {
+  return { ...graph, edges: graph.edges.filter((edge) => edge.origin !== 'textual') }
 }
 
 /**

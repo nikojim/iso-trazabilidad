@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,27 @@ def invoke(*args: str) -> str:
     result = runner.invoke(app, list(args))
     assert result.exit_code == 0, result.output
     return result.output
+
+
+def test_ingest_refuses_missing_directory_and_keeps_documents(env: Path) -> None:
+    write_pdf(env / "A" / "MC-SGG-435-23 Manual.pdf", [])
+    invoke("ingest")
+    runs = invoke("runs", "list")
+    shutil.rmtree(env)  # carpeta mal configurada o unidad de red desconectada
+
+    result = runner.invoke(app, ["ingest"])
+
+    assert result.exit_code == 2
+    assert "No existe" in result.output and "ISO_DOCUMENTS_DIR" in result.output
+    assert json.loads(invoke("stats"))["documents"] == 1
+    assert invoke("runs", "list") == runs  # ni siquiera empieza una corrida
+
+
+def test_ingest_warns_when_no_documents_are_found(env: Path) -> None:
+    output = invoke("ingest")
+
+    assert "Aviso: no se encontró ningún documento" in output
+    assert "completed" in invoke("runs", "list")
 
 
 def test_ingest_incremental_and_queries(env: Path) -> None:

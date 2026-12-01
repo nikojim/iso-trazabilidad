@@ -62,6 +62,18 @@ REFERENCE_PATTERN = re.compile(
 - Devolver distancia mínima (1=directo, >1=indirecto), códigos y rutas de evidencia opcionales; no incluir el nodo raíz en sus propios resultados aunque exista un ciclo.
 - No prometer “documentos obligatoriamente afectados”: devolver “potenciales candidatos a revisión”.
 
+### 6. Referencias textuales (menciones en el cuerpo)
+Módulo puro `app/ingestion/textual.py`; persistencia en `services/textual_scan.py` (transacción por documento) y `sync.replace_textual_references`.
+- **Cuerpo**: bloques fuera del span de REFERENCIAS, sin `is_furniture`, índice (`is_toc_entry`) ni cuadros de texto. En `no_section`, todo el documento. Sección `AMBIGUOUS`/`UNCERTAIN`: **no** se escanea (`textual_scan_skipped`) y se conservan las textuales vigentes. Planillas y PDF que requieren OCR no se escanean.
+- **Catálogo** (`services/catalog_file.py`): filas `activo` y `manual` de todos los CSV de `ISO_CATALOG_DIR`, menos `exclusiones.txt`. Nombres de menos de 3 palabras y 15 caracteres no se buscan (`catalog_name_too_short`); alias cortos (siglas) se buscan como token exacto, sensible a mayúsculas.
+- **Coincidencias**: código bien formado con o sin corchetes (pendiente si no existe, regla 4); nombre o alias normalizados (sin tildes ni mayúsculas, puntuación como espacio, con límite de palabra; en PDF las líneas de una página se unen para títulos partidos); gana el más largo; código y nombre del mismo documento a ≤120 caracteres son una sola mención `codigo+nombre`; nombre aproximado (≥4 palabras, prefiltro por prefijos de palabra, `SequenceMatcher ≥ 0.85`).
+- **Destino por nombre**: el de la norma del documento; si el nombre es de dos documentos de la misma norma, no se crea la relación (`ambiguous_title_reference`). Autorreferencias se descartan.
+- **Confianza**: código/código+nombre `alta`; nombre/alias `media` (`alta` con disparador); aproximado `baja` (`media` con disparador). Disparador = frase de `[textual] trigger_phrases` en las 8 palabras previas, misma oración.
+- **Evidencia**: página (DOCX estimada con `lastRenderedPageBreak` + saltos manuales, `page_estimated`), párrafo/celda, encabezado, `matched_by`, confianza, disparador, `target_section` («punto 5.2 del X»), extracto ≤300.
+- **Normas externas**: `ISO|IEC|ISO/IEC|NCh|UNE NNNN[-N][:AAAA]` con cláusula cercana -> `external_references`.
+- **Re-escaneo**: si cambia `sha256` o `textual_fingerprint` (catálogo sin fechas + exclusiones + `[textual]` + huella del extractor).
+- **No** modifica las referencias de sección: un código fuera de REFERENCIAS nunca crea una relación `section`.
+
 ## Caso de aceptación: ejemplo de referencias
 Texto de prueba dentro de `REFERENCIAS`, seguido de subsección `Procedimientos`:
 
@@ -119,7 +131,7 @@ Resultados esperados:
 4. Cambio incremental que quita una referencia; documento sin cambios no reprocesado.
 5. Documento sin sección; título ambiguo; PDF escaneado: preservar referencias anteriores.
 6. Impacto: si A->B y C->A, al modificar B aparecen A (profundidad 1) y C (profundidad 2).
-7. Un código aparece fuera de REFERENCIAS y no debe extraerse.
+7. Un código aparece fuera de REFERENCIAS y no debe extraerse como referencia de sección (sí como referencia textual, `origin = textual`).
 8. Prueba de rollback de transacción cuando falla la persistencia.
 
 ## Contrato de interfaz recomendado

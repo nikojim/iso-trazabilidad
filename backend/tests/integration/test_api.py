@@ -68,7 +68,7 @@ def test_health_and_normas(client: TestClient) -> None:
     normas = get(client, "/api/normas")
 
     assert health["status"] == "ok"
-    assert health["schema_revision"] == "0005"
+    assert health["schema_revision"] == "0006"
     assert health["limits"] == {
         "default_depth": 2,
         "max_depth": 5,
@@ -311,6 +311,50 @@ def test_dependencies(client: TestClient) -> None:
     }
 
 
+def _related_rows(client: TestClient, **params: object) -> list[list[str]]:
+    response = client.get("/api/documents/MC-SGG-435/related.csv", params=params)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "relacionados-MC-SGG-435.csv" in response.headers["content-disposition"]
+    assert response.content.startswith("﻿".encode())
+    return list(csv.reader(io.StringIO(response.content.decode("utf-8-sig")), delimiter=";"))
+
+
+def _listed(body: dict) -> list[tuple[str, str]]:  # type: ignore[type-arg]
+    return [(i["norma"] or "", i["code"]) for i in body["direct"] + body["indirect"]]
+
+
+def test_related_csv_matches_dependencies(client: TestClient) -> None:
+    rows = _related_rows(client, norma="A", depth=2)
+    cites = get(client, "/api/documents/MC-SGG-435/dependencies", norma="A", depth=2)
+
+    assert rows[0] == ["Documentos que cita MC-SGG-435"]
+    assert rows[1][:5] == ["norma_documento", "documento", "fecha", "profundidad_maxima", "sentido"]
+    assert {r[4] for r in rows[2:]} == {"cita"}
+    assert [(r[5], r[6]) for r in rows[2:]] == _listed(cites)
+    assert ("", "PO-SGS-400", "no") in {(r[5], r[6], r[11]) for r in rows[2:]}
+
+
+def test_related_csv_with_citers(client: TestClient) -> None:
+    rows = _related_rows(client, norma="A", depth=2, citers="true")
+    cites = get(client, "/api/documents/MC-SGG-435/dependencies", norma="A", depth=2)
+    cited_by = get(client, "/api/documents/MC-SGG-435/impact", norma="A", depth=2)
+
+    assert cited_by["disclaimer"] in rows[0][0]
+    assert [(r[5], r[6]) for r in rows[2:] if r[4] == "cita"] == _listed(cites)
+    assert [(r[5], r[6]) for r in rows[2:] if r[4] == "lo cita"] == _listed(cited_by)
+    assert ("A", "PR-SGG-101") in _listed(cited_by)
+
+
+def test_related_csv_errors(client: TestClient) -> None:
+    ambiguous = client.get("/api/documents/MC-SGG-435/related.csv")
+    unknown = client.get("/api/documents/XX-ABC-999/related.csv")
+
+    assert ambiguous.status_code == 409
+    assert ambiguous.json()["error"]["code"] == "norma_required"
+    assert unknown.status_code == 404
+
+
 # ----------------------------------------------------------------------------- grafo
 
 
@@ -430,10 +474,12 @@ def test_ingestion_runs(client: TestClient) -> None:
 def test_openapi_documents_every_route(client: TestClient) -> None:
     paths = get(client, "/openapi.json")["paths"]
 
-    assert "/api/documents/{code}/impact" in paths
+    assert {"/api/documents/{code}/impact", "/api/documents/{code}/related.csv"} <= set(paths)
     assert {"/api/graph", "/api/graph/full", "/api/normas"} <= set(paths)
     assert "/api/graphs" not in paths
-    assert len(paths) == 15
+    assert {"/api/standards", "/api/references/textual.csv"} <= set(paths)
+    assert "/api/documents/{code}/external-references" in paths
+    assert len(paths) == 19
 
 
 def test_app_refuses_uninitialized_database(tmp_path: Path) -> None:

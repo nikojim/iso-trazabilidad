@@ -18,10 +18,12 @@ from app.services.graph import (
 )
 from app.services.impact import (
     DISCLAIMER,
+    RELATED_CSV_COLUMNS,
     DepthOutOfRangeError,
     dependencies_of,
     impact_to_csv,
     impacted_by,
+    related_to_csv,
 )
 
 MAX = 10
@@ -204,3 +206,47 @@ def test_impact_csv_matches_json_rows() -> None:
         ("PR-SGG-003", "2", "indirecto", "PR-SGG-003 → PO-SGG-001 → ES-SGG-002"),
     ]
     assert len(rows) - 2 == len(result.items)
+
+
+def _csv_rows(text: str) -> list[list[str]]:
+    assert text.startswith("﻿")
+    return list(csv.reader(io.StringIO(text.lstrip("﻿")), delimiter=";"))
+
+
+def test_related_csv_lists_what_it_cites() -> None:
+    # MA-SGG-003 es un código citado sin documento: se exporta como no resuelto.
+    graph = make_graph(
+        [("PO-SGG-001", "ES-SGG-002"), ("ES-SGG-002", "MA-SGG-003")], virtual=("MA-SGG-003",)
+    )
+    cites = dependencies_of(graph, "PO-SGG-001", 2, max_depth=MAX)
+
+    rows = _csv_rows(related_to_csv(cites))
+
+    assert rows[0] == ["Documentos que cita PO-SGG-001"]
+    assert rows[1] == RELATED_CSV_COLUMNS
+    assert [(r[1], r[4], r[6], r[9], r[10], r[11], r[12]) for r in rows[2:]] == [
+        ("PO-SGG-001", "cita", "ES-SGG-002", "1", "directo", "sí", "PO-SGG-001 → ES-SGG-002"),
+        (
+            "PO-SGG-001",
+            "cita",
+            "MA-SGG-003",
+            "2",
+            "indirecto",
+            "no",
+            "PO-SGG-001 → ES-SGG-002 → MA-SGG-003",
+        ),
+    ]
+
+
+def test_related_csv_adds_citers_with_disclaimer() -> None:
+    graph = make_graph([("PO-SGG-001", "ES-SGG-002"), ("PR-SGG-003", "PO-SGG-001")])
+    cites = dependencies_of(graph, "PO-SGG-001", 1, max_depth=MAX)
+    cited_by = impacted_by(graph, "PO-SGG-001", 1, max_depth=MAX)
+
+    rows = _csv_rows(related_to_csv(cites, cited_by))
+
+    assert DISCLAIMER in rows[0][0]
+    assert [(r[4], r[6], r[12]) for r in rows[2:]] == [
+        ("cita", "ES-SGG-002", "PO-SGG-001 → ES-SGG-002"),
+        ("lo cita", "PR-SGG-003", "PR-SGG-003 → PO-SGG-001"),
+    ]

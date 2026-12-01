@@ -16,6 +16,10 @@ class PathOutsideRootError(ValueError):
     """La ruta pedida está fuera del directorio de documentos configurado."""
 
 
+class DocumentsPathNotFoundError(ValueError):
+    """La ruta a escanear no existe (carpeta mal configurada o unidad desconectada)."""
+
+
 @dataclass(frozen=True, slots=True)
 class ScannedFile:
     path: Path  # absoluta y resuelta
@@ -47,7 +51,7 @@ def resolve_within(path: Path, root: Path) -> Path:
     """Resuelve ``path`` y exige que quede dentro de ``root`` (sin escapar con ``..``)."""
     resolved = path.resolve()
     if not resolved.is_relative_to(root.resolve()):
-        raise PathOutsideRootError(f"{path} está fuera del directorio de documentos {root}")
+        raise PathOutsideRootError(f"{resolved} está fuera del directorio de documentos {root}")
     return resolved
 
 
@@ -77,8 +81,15 @@ def describe_file(path: Path, root: Path) -> ScannedFile | None:
 
 
 def scan(path: Path, root: Path) -> ScanResult:
-    """Lista recursivamente los PDF/DOCX/planilla Excel bajo ``path`` en orden determinista."""
+    """Lista recursivamente los PDF/DOCX/planilla Excel bajo ``path`` en orden determinista.
+
+    Una ruta inexistente es un error y no un escaneo vacío: de lo contrario, la ingesta
+    completa daría de baja todos los documentos vigentes por no encontrarlos."""
     base = resolve_within(path, root)
+    if not base.exists():
+        raise DocumentsPathNotFoundError(
+            f"No existe {base}: revisar ISO_DOCUMENTS_DIR o la ruta indicada"
+        )
     files: list[ScannedFile] = []
     root_files: list[str] = []
     unsupported = 0

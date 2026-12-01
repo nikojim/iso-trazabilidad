@@ -21,6 +21,7 @@ class TraversalItemOut(BaseModel):
     relation: str  # "directo" o "indirecto"
     path: list[str]  # códigos en el sentido de las aristas: cada paso "cita a" el siguiente
     resolved: bool
+    via_textual: bool = False  # la ruta pasa por una mención en el cuerpo (no declarada)
 
 
 class TraversalSummary(BaseModel):
@@ -64,6 +65,8 @@ class GraphEdgeOut(BaseModel):
     occurrences: int
     mixed_groups: bool
     cross_norma: bool  # el citado está en otra norma
+    origin: str = "section"  # section (REFERENCIAS), textual (mención en el cuerpo) o both
+    confidence: str | None = None  # de la mención textual, si la hay
 
 
 class GraphResponse(BaseModel):
@@ -115,6 +118,10 @@ class RunOut(BaseModel):
     occurrences_count: int
     duplicate_references_count: int
     unresolved_count: int
+    textual_scanned_count: int = 0
+    textual_references_count: int = 0
+    textual_occurrences_count: int = 0
+    external_references_count: int = 0
     log_path: str | None
 
 

@@ -169,6 +169,42 @@
             "description": "Grupos de relación"
           },
           {
+            "name": "origins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "section",
+                      "textual"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos",
+              "title": "Origins"
+            },
+            "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos"
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Confidence",
+              "description": "Confianza mínima de una referencia textual: alta, media o baja",
+              "default": "media"
+            },
+            "description": "Confianza mínima de una referencia textual: alta, media o baja"
+          },
+          {
             "name": "include_unresolved",
             "in": "query",
             "required": false,
@@ -749,7 +785,7 @@
           "documentos"
         ],
         "summary": "References",
-        "description": "Salientes (lo que cita), pendientes (citados sin documento) y entrantes (quién lo cita).",
+        "description": "Salientes (lo que cita), pendientes (citados sin documento) y entrantes (quién lo cita).\n\nCada ítem indica su origen: la sección REFERENCIAS (``section``) o una mención en el cuerpo\ndel texto (``textual``, con su confianza). Por defecto se devuelven todas las menciones,\ntambién las de confianza baja («posibles menciones»).",
         "operationId": "references_api_documents__code__references_get",
         "parameters": [
           {
@@ -796,6 +832,42 @@
               "title": "Group"
             },
             "description": "Solo este grupo"
+          },
+          {
+            "name": "origins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "section",
+                      "textual"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos",
+              "title": "Origins"
+            },
+            "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos"
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Confidence",
+              "description": "Confianza mínima de una referencia textual: alta, media o baja",
+              "default": "baja"
+            },
+            "description": "Confianza mínima de una referencia textual: alta, media o baja"
           }
         ],
         "responses": {
@@ -945,6 +1017,42 @@
               "title": "Groups"
             },
             "description": "Seguir solo relaciones de estos grupos"
+          },
+          {
+            "name": "origins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "section",
+                      "textual"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos",
+              "title": "Origins"
+            },
+            "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos"
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Confidence",
+              "description": "Confianza mínima de una referencia textual: alta, media o baja",
+              "default": "media"
+            },
+            "description": "Confianza mínima de una referencia textual: alta, media o baja"
           }
         ],
         "responses": {
@@ -1094,6 +1202,235 @@
               "title": "Groups"
             },
             "description": "Seguir solo relaciones de estos grupos"
+          },
+          {
+            "name": "origins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "section",
+                      "textual"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos",
+              "title": "Origins"
+            },
+            "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos"
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Confidence",
+              "description": "Confianza mínima de una referencia textual: alta, media o baja",
+              "default": "media"
+            },
+            "description": "Confianza mínima de una referencia textual: alta, media o baja"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/csv": {}
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/documents/{code}/related.csv": {
+      "get": {
+        "tags": [
+          "documentos"
+        ],
+        "summary": "Related Csv",
+        "description": "Documentos relacionados en CSV para Excel (UTF-8 con BOM, separador ``;``): los que\n``code`` cita, directa o indirectamente, y con ``citers=true`` también quienes lo citan.",
+        "operationId": "related_csv_api_documents__code__related_csv_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code"
+            }
+          },
+          {
+            "name": "norma",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias",
+              "title": "Norma"
+            },
+            "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias"
+          },
+          {
+            "name": "depth",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Depth"
+            }
+          },
+          {
+            "name": "citers",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Agregar quienes lo citan (posibles documentos a revisar)",
+              "default": false,
+              "title": "Citers"
+            },
+            "description": "Agregar quienes lo citan (posibles documentos a revisar)"
+          },
+          {
+            "name": "types",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Mostrar solo estos tipos (PR, PO…); se recorre por todos",
+              "title": "Types"
+            },
+            "description": "Mostrar solo estos tipos (PR, PO…); se recorre por todos"
+          },
+          {
+            "name": "groups",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Seguir solo relaciones de estos grupos",
+              "title": "Groups"
+            },
+            "description": "Seguir solo relaciones de estos grupos"
+          },
+          {
+            "name": "origins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "section",
+                      "textual"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos",
+              "title": "Origins"
+            },
+            "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos"
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Confidence",
+              "description": "Confianza mínima de una referencia textual: alta, media o baja",
+              "default": "media"
+            },
+            "description": "Confianza mínima de una referencia textual: alta, media o baja"
           }
         ],
         "responses": {
@@ -1239,6 +1576,42 @@
               "title": "Groups"
             },
             "description": "Seguir solo relaciones de estos grupos"
+          },
+          {
+            "name": "origins",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "section",
+                      "textual"
+                    ],
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos",
+              "title": "Origins"
+            },
+            "description": "Origen de las relaciones: section (sección REFERENCIAS) o textual (mención en el cuerpo); por defecto ambos"
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Confidence",
+              "description": "Confianza mínima de una referencia textual: alta, media o baja",
+              "default": "media"
+            },
+            "description": "Confianza mínima de una referencia textual: alta, media o baja"
           }
         ],
         "responses": {
@@ -1248,6 +1621,101 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TraversalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/documents/{code}/external-references": {
+      "get": {
+        "tags": [
+          "documentos"
+        ],
+        "summary": "External References",
+        "description": "Citas a normas externas (ISO 9001:2015 §7.5.3…) encontradas en el cuerpo del documento.",
+        "operationId": "external_references_api_documents__code__external_references_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Code"
+            }
+          },
+          {
+            "name": "norma",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias",
+              "title": "Norma"
+            },
+            "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExternalReferenceOut"
+                  },
+                  "title": "Response External References Api Documents  Code  External References Get"
                 }
               }
             }
@@ -1626,10 +2094,191 @@
           }
         }
       }
+    },
+    "/api/references/textual.csv": {
+      "get": {
+        "tags": [
+          "referencias textuales"
+        ],
+        "summary": "Textual Csv",
+        "description": "Referencias textuales en CSV para Excel (UTF-8 con BOM, ``;``): una fila por mención,\ncon página, sección, forma de la coincidencia, confianza y si está declarada en\nREFERENCIAS.",
+        "operationId": "textual_csv_api_references_textual_csv_get",
+        "parameters": [
+          {
+            "name": "norma",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias",
+              "title": "Norma"
+            },
+            "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias"
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Confidence",
+              "description": "Confianza mínima de una referencia textual: alta, media o baja",
+              "default": "baja"
+            },
+            "description": "Confianza mínima de una referencia textual: alta, media o baja"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/csv": {}
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/standards": {
+      "get": {
+        "tags": [
+          "referencias textuales"
+        ],
+        "summary": "Standards",
+        "description": "Documentos que citan una norma externa o una de sus cláusulas: posibles documentos a\nrevisar si esa norma cambia.",
+        "operationId": "standards_api_standards_get",
+        "parameters": [
+          {
+            "name": "standard",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Norma externa: «ISO 9001», «ISO/IEC 27001»…",
+              "title": "Standard"
+            },
+            "description": "Norma externa: «ISO 9001», «ISO/IEC 27001»…"
+          },
+          {
+            "name": "clause",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Cláusula; incluye sus subcláusulas (7.5 -> 7.5.3)",
+              "title": "Clause"
+            },
+            "description": "Cláusula; incluye sus subcláusulas (7.5 -> 7.5.3)"
+          },
+          {
+            "name": "norma",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias",
+              "title": "Norma"
+            },
+            "description": "Norma (carpeta raíz). Obligatoria si el código es documento en varias"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StandardCitationOut"
+                  },
+                  "title": "Response Standards Api Standards Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Confidence": {
+        "type": "string",
+        "enum": [
+          "alta",
+          "media",
+          "baja"
+        ],
+        "title": "Confidence",
+        "description": "Confianza de una referencia textual (las de sección no llevan confianza)."
+      },
       "CyclesResponse": {
         "properties": {
           "cycles": {
@@ -1708,6 +2357,16 @@
           "incoming_count": {
             "type": "integer",
             "title": "Incoming Count"
+          },
+          "textual_outgoing_count": {
+            "type": "integer",
+            "title": "Textual Outgoing Count",
+            "default": 0
+          },
+          "textual_incoming_count": {
+            "type": "integer",
+            "title": "Textual Incoming Count",
+            "default": 0
           },
           "file_path": {
             "type": "string",
@@ -1862,6 +2521,16 @@
           "incoming_count": {
             "type": "integer",
             "title": "Incoming Count"
+          },
+          "textual_outgoing_count": {
+            "type": "integer",
+            "title": "Textual Outgoing Count",
+            "default": 0
+          },
+          "textual_incoming_count": {
+            "type": "integer",
+            "title": "Textual Incoming Count",
+            "default": 0
           }
         },
         "type": "object",
@@ -1917,6 +2586,102 @@
           "error"
         ],
         "title": "ErrorResponse"
+      },
+      "ExternalReferenceOut": {
+        "properties": {
+          "standard": {
+            "type": "string",
+            "title": "Standard"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "clause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clause"
+          },
+          "norma_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Norma Link"
+          },
+          "page_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Number"
+          },
+          "page_estimated": {
+            "type": "boolean",
+            "title": "Page Estimated"
+          },
+          "section_heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Heading"
+          },
+          "raw_text": {
+            "type": "string",
+            "title": "Raw Text"
+          },
+          "evidence_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Excerpt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "standard",
+          "year",
+          "clause",
+          "norma_link",
+          "page_number",
+          "page_estimated",
+          "section_heading",
+          "raw_text",
+          "evidence_excerpt"
+        ],
+        "title": "ExternalReferenceOut",
+        "description": "Cita a una norma externa (ISO 9001:2015, cláusula 7.5.3) en el cuerpo del documento."
       },
       "FullGraphResponse": {
         "properties": {
@@ -1984,6 +2749,22 @@
           "cross_norma": {
             "type": "boolean",
             "title": "Cross Norma"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin",
+            "default": "section"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
           }
         },
         "type": "object",
@@ -2462,6 +3243,11 @@
             ],
             "title": "Page Number"
           },
+          "page_estimated": {
+            "type": "boolean",
+            "title": "Page Estimated",
+            "default": false
+          },
           "paragraph_index": {
             "anyOf": [
               {
@@ -2520,6 +3306,61 @@
               }
             ],
             "title": "Evidence Excerpt"
+          },
+          "matched_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched By"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "section_heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Heading"
+          },
+          "target_section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Section"
           }
         },
         "type": "object",
@@ -2735,6 +3576,33 @@
             },
             "type": "array",
             "title": "Occurrences"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin",
+            "default": "section"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "declared_in_section": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declared In Section"
           }
         },
         "type": "object",
@@ -2946,6 +3814,26 @@
             "type": "integer",
             "title": "Unresolved Count"
           },
+          "textual_scanned_count": {
+            "type": "integer",
+            "title": "Textual Scanned Count",
+            "default": 0
+          },
+          "textual_references_count": {
+            "type": "integer",
+            "title": "Textual References Count",
+            "default": 0
+          },
+          "textual_occurrences_count": {
+            "type": "integer",
+            "title": "Textual Occurrences Count",
+            "default": 0
+          },
+          "external_references_count": {
+            "type": "integer",
+            "title": "External References Count",
+            "default": 0
+          },
           "log_path": {
             "anyOf": [
               {
@@ -2983,6 +3871,124 @@
           "log_path"
         ],
         "title": "RunOut"
+      },
+      "StandardCitationOut": {
+        "properties": {
+          "standard": {
+            "type": "string",
+            "title": "Standard"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          },
+          "clause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clause"
+          },
+          "norma_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Norma Link"
+          },
+          "page_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Number"
+          },
+          "page_estimated": {
+            "type": "boolean",
+            "title": "Page Estimated"
+          },
+          "section_heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Heading"
+          },
+          "raw_text": {
+            "type": "string",
+            "title": "Raw Text"
+          },
+          "evidence_excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Excerpt"
+          },
+          "norma": {
+            "type": "string",
+            "title": "Norma"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "standard",
+          "year",
+          "clause",
+          "norma_link",
+          "page_number",
+          "page_estimated",
+          "section_heading",
+          "raw_text",
+          "evidence_excerpt",
+          "norma",
+          "code",
+          "title"
+        ],
+        "title": "StandardCitationOut",
+        "description": "Una cita a norma externa con el documento que la hace."
       },
       "StatsResponse": {
         "properties": {
@@ -3114,6 +4120,11 @@
           "resolved": {
             "type": "boolean",
             "title": "Resolved"
+          },
+          "via_textual": {
+            "type": "boolean",
+            "title": "Via Textual",
+            "default": false
           }
         },
         "type": "object",

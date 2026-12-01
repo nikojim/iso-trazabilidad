@@ -74,6 +74,14 @@ export function graphStylesheet(): StylesheetJson {
     { selector: 'edge.group-procedimientos', style: { 'line-style': 'dashed' } },
     { selector: 'edge.mixed', style: { 'line-color': '#8d6e63', 'target-arrow-color': '#8d6e63' } },
     { selector: 'edge.cross', style: { 'line-color': '#7e57c2', 'target-arrow-color': '#7e57c2' } },
+    // Referencia textual (mención en el cuerpo, no declarada en REFERENCIAS): punteada y naranja.
+    // El punteado se mantiene con el resaltado, que solo cambia el color.
+    {
+      selector: 'edge.origin-textual',
+      style: { 'line-style': 'dotted', 'line-color': '#ef6c00', 'target-arrow-color': '#ef6c00', width: 2 },
+    },
+    // Declarada en REFERENCIAS y además mencionada en el cuerpo: línea normal con flecha naranja.
+    { selector: 'edge.origin-both', style: { 'target-arrow-color': '#ef6c00', 'target-arrow-shape': 'triangle-tee' } },
     // Resaltado del documento a modificar, de lo que cita y de quienes lo citan (grafo completo).
     { selector: '.faded', style: { opacity: 0.12 } },
     {

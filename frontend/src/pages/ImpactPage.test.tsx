@@ -49,9 +49,38 @@ describe('ImpactPage', () => {
     expect(requests.some((url) => url.pathname.endsWith('/dependencies'))).toBe(true)
   })
 
+  it('en dependencias exporta la lista de lo que cita', async () => {
+    renderApp('/impact?code=MC-SGG-435&norma=A&depth=2&mode=dependencies')
+
+    expect(await screen.findByRole('link', { name: 'Exportar CSV' })).toHaveAttribute(
+      'href',
+      '/api/documents/MC-SGG-435/related.csv?norma=A&depth=2',
+    )
+  })
+
   it('informa si el código no existe', async () => {
     renderApp('/impact?code=XX-ABC-999')
 
     expect(await screen.findByText('XX-ABC-999 no es un documento ni un código citado')).toBeInTheDocument()
+  })
+
+  it('el interruptor excluye las referencias textuales y marca la ruta vía texto', async () => {
+    const user = userEvent.setup()
+    renderApp('/impact?code=ES-SGC-001&norma=A&depth=2')
+    await screen.findByRole('note')
+
+    const indirect = screen.getByRole('table', { name: 'Indirectos' })
+    expect(within(indirect).getByText('vía texto')).toBeInTheDocument()
+    expect(requests.at(-1)!.searchParams.getAll('origins')).toEqual([])
+
+    await user.click(screen.getByRole('switch', { name: 'Incluir referencias textuales' }))
+
+    expect(screen.getByTestId('location')).toHaveTextContent('textual=0')
+    await screen.findByRole('note')
+    const call = requests.filter((url) => url.pathname.endsWith('/impact')).at(-1)!
+    expect(call.searchParams.getAll('origins')).toEqual(['section'])
+    expect(screen.getByRole('link', { name: 'Exportar CSV' }).getAttribute('href')).toContain(
+      'origins=section',
+    )
   })
 })

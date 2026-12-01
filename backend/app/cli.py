@@ -15,18 +15,21 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import migrate
 from app.db.session import get_engine, session_scope
-from app.ingestion.config import load_extraction_config
+from app.ingestion.config import load_extraction_config, load_textual_config
 from app.ingestion.extractor import extract_document
 from app.ingestion.readers import detect_format
 from app.ingestion.types import ExtractionResult
-from app.models.enums import ExtractionStatus
+from app.models.enums import Confidence, ExtractionStatus
 from app.services import catalog, golden, queries
 from app.services import graph as graph_service
+from app.services.catalog_file import build_catalogs
 from app.services.impact import (
     DepthOutOfRangeError,
     TraversalResult,
+    dependencies_of,
     impact_to_csv,
     impacted_by,
+    related_to_csv,
 )
 from app.services.ingest import (
     IngestionLockedError,
@@ -35,7 +38,9 @@ from app.services.ingest import (
     IngestReport,
     UnsupportedFileError,
 )
-from app.services.scanner import PathOutsideRootError, is_ignored
+from app.services.master_list import MasterListError, MasterListResult
+from app.services.scanner import DocumentsPathNotFoundError, PathOutsideRootError, is_ignored
+from app.services.textual_export import textual_rows, textual_to_csv
 from app.services.validation import validate as validate_database
 
 app = typer.Typer(help="ISO Trace: trazabilidad de referencias entre documentos ISO.")
@@ -164,6 +169,9 @@ def _service() -> IngestionService:
         log_level=settings.log_level,
         log_keep=settings.log_keep,
         log_max_age_days=settings.log_max_age_days,
+        catalog_dir=settings.catalog_dir,
+        textual_config=load_textual_config(settings.extraction_config),
+        master_lists=settings.master_list_map,
     )
 
 
@@ -186,13 +194,13 @@ def _run_ingestion(single_file: bool, path: Path, options: IngestOptions, verbos
             report = service.ingest_file(path, options)
         else:
             report = service.ingest_path(path, options)
-    except (PathOutsideRootError, UnsupportedFileError) as exc:
+    except (DocumentsPathNotFoundError, PathOutsideRootError, UnsupportedFileError) as exc:
         typer.echo(f"Error: {exc}")
         raise typer.Exit(code=2) from exc
     except IngestionLockedError as exc:
         typer.echo(f"Error: {exc}")
         raise typer.Exit(code=1) from exc
-    _print_ingest_report(report, options)
+    _print_ingest_report(report, options, path)
 
 
 @app.command("ingest")
@@ -249,7 +257,7 @@ def ingest_file(
     _run_ingestion(True, path, options, verbose)
 
 
-def _print_ingest_report(report: IngestReport, options: IngestOptions) -> None:
+def _print_ingest_report(report: IngestReport, options: IngestOptions, path: Path) -> None:
     title = "Simulación" if options.dry_run else f"Ingesta {report.run_id} ({report.status})"
     typer.echo(f"{title} — modo {report.mode}")
     typer.echo(
@@ -272,6 +280,11 @@ def _print_ingest_report(report: IngestReport, options: IngestOptions) -> None:
         typer.echo(line)
     for label in report.missing:
         typer.echo(f"  faltante    {label}")
+    if report.scanned_count == 0:
+        typer.echo(
+            f"  Aviso: no se encontró ningún documento en {path.resolve()} "
+            "(cada norma es una carpeta con sus documentos adentro)."
+        )
     if report.root_files:
         typer.echo(
             f"  Aviso: {len(report.root_files)} archivo(s) sueltos en la raíz no pertenecen a "
@@ -279,8 +292,190 @@ def _print_ingest_report(report: IngestReport, options: IngestOptions) -> None:
         )
         for rel_path in report.root_files:
             typer.echo(f"    {rel_path}")
+    _print_post_publish(report)
     if report.log_path:
         typer.echo(f"  Log de la corrida: {report.log_path}")
+
+
+def _print_post_publish(report: IngestReport) -> None:
+    if report.catalog:
+        added = sum(len(c.added) for c in report.catalog)
+        retired = sum(len(c.retired) for c in report.catalog)
+        folder = report.catalog[0].path.parent
+        typer.echo(
+            f"  catálogo: {len(report.catalog)} norma(s) · nuevos {added} · de baja {retired}"
+            f" -> {folder}"
+        )
+    if report.textual is not None:
+        textual = report.textual
+        typer.echo(
+            f"  referencias textuales: escaneados {textual.count('scanned')} · sin cambios "
+            f"{textual.up_to_date} · omitidos {textual.count('skipped')} · errores "
+            f"{textual.count('error')} · referencias {textual.references_count} · menciones "
+            f"{textual.occurrences_count} · normas externas {textual.externals_count}"
+        )
+        for item in textual.documents:
+            if item.action != "scanned":
+                typer.echo(f"    {item.action:8} {item.label}  — {item.message or ''}")
+    for result in report.master_lists:
+        _print_master_list(result)
+
+
+def _print_master_list(result: MasterListResult) -> None:
+    typer.echo(
+        f"  lista maestra {result.norma} ({result.source}): {result.entries} entradas · "
+        f"faltan en el corpus {len(result.missing)} · no listados {len(result.unlisted)} · "
+        f"nombres distintos {len(result.mismatched)}"
+    )
+    for entry in result.missing:
+        typer.echo(f"    falta       {entry.code:14} {entry.text}")
+    for code, name in result.unlisted:
+        typer.echo(f"    no listado  {code:14} {name}")
+    for code, listed, name in result.mismatched:
+        typer.echo(f"    nombre      {code:14} lista: {listed!r} · catálogo: {name!r}")
+
+
+# ----------------------------------------------------------------------------- catálogo
+
+
+@app.command("obtener-catalogo")
+def obtener_catalogo(
+    norma: Annotated[
+        str | None, typer.Option("--norma", "-n", help="Solo esta norma (por defecto todas)")
+    ] = None,
+) -> None:
+    """Regenera el catálogo por norma (CSV en ISO_CATALOG_DIR) desde la base, sin ingerir.
+
+    Conserva los nombres y alias editados a mano y las filas manuales; agrega los documentos
+    nuevos y actualiza la fecha de último procesamiento y el estado.
+    """
+    settings = get_settings()
+    with session_scope(_migrated_engine()) as session:
+        if norma and norma not in graph_service.norma_names(session):
+            typer.echo(f"Error: no existe la norma {norma!r}")
+            raise typer.Exit(code=2)
+        changes = build_catalogs(session, settings.catalog_dir, [norma] if norma else None)
+    for change in changes:
+        typer.echo(
+            f"{change.norma:40} entradas {change.total:4} · nuevos {len(change.added):3} · "
+            f"actualizados {len(change.updated):3} · de baja {len(change.retired):3} · "
+            f"manuales {change.manual:3} -> {change.path}"
+        )
+        for problem in change.problems:
+            typer.echo(f"    fila ignorada: {problem}")
+    if not changes:
+        typer.echo("No hay documentos en la base: ejecutar primero 'iso-trace ingest'")
+
+
+@app.command("escanear-textuales")
+def escanear_textuales(
+    all_documents: Annotated[
+        bool, typer.Option("--all", help="Re-escanea todos, aunque no hayan cambiado")
+    ] = False,
+    force_unlock: Annotated[bool, typer.Option("--force-unlock")] = False,
+    verbose: Annotated[
+        bool, typer.Option("--verbose", "-v", help="Muestra en consola cada evento del log")
+    ] = False,
+) -> None:
+    """Regenera el catálogo y busca referencias textuales sin volver a ingerir.
+
+    Útil después de editar a mano un nombre, un alias o exclusiones.txt.
+    """
+    _echo_log_events(verbose)
+    try:
+        report = _service().scan_textual(force=all_documents, force_unlock=force_unlock)
+    except IngestionLockedError as exc:
+        typer.echo(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Escaneo textual {report.run_id} ({report.status})")
+    _print_post_publish(report)
+    if report.log_path:
+        typer.echo(f"  Log de la corrida: {report.log_path}")
+
+
+@app.command("referencias-textuales")
+def referencias_textuales(
+    norma: Annotated[
+        str | None, typer.Option("--norma", "-n", help="Norma de los documentos que mencionan")
+    ] = None,
+    min_confidence: Annotated[
+        Confidence, typer.Option("--min-confidence", help="alta, media o baja")
+    ] = Confidence.LOW,
+    destination: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Archivo CSV (por defecto, pantalla)")
+    ] = None,
+) -> None:
+    """Referencias textuales en CSV para Excel: una fila por mención, con página y confianza."""
+    with session_scope(_migrated_engine()) as session:
+        rows = textual_rows(session, norma, min_confidence)
+    _write_output(textual_to_csv(rows), destination, "Referencias textuales")
+
+
+@app.command("validar-lista-maestra")
+def validar_lista_maestra(
+    code: Annotated[
+        str | None, typer.Option("--code", help="Código de la lista maestra (p. ej. LC-SGSA-915)")
+    ] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", exists=True, dir_okay=False, help="Archivo de la lista maestra"),
+    ] = None,
+    norma: Annotated[
+        str | None, typer.Option("--norma", "-n", help="Norma a validar (si no se deduce)")
+    ] = None,
+    output_format: Annotated[str, typer.Option("--format", help="table, csv o json")] = "table",
+    destination: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Archivo de salida")
+    ] = None,
+    force_unlock: Annotated[bool, typer.Option("--force-unlock")] = False,
+) -> None:
+    """Compara el catálogo de una norma con su lista maestra y registra las diferencias."""
+    if (code is None) == (file is None):
+        typer.echo("Error: indicar --code o --file (uno de los dos)")
+        raise typer.Exit(code=2)
+    if output_format not in ("table", "csv", "json"):
+        typer.echo("Error: --format debe ser table, csv o json")
+        raise typer.Exit(code=2)
+    try:
+        report = _service().validate_master_list(
+            code=code, file=file, norma=norma, force_unlock=force_unlock
+        )
+    except (MasterListError, PathOutsideRootError) as exc:
+        typer.echo(f"Error: {exc}")
+        raise typer.Exit(code=2) from exc
+    except IngestionLockedError as exc:
+        typer.echo(f"Error: {exc}")
+        raise typer.Exit(code=1) from exc
+    result = report.master_lists[0]
+    if output_format == "table":
+        _print_master_list(result)
+        if report.log_path:
+            typer.echo(f"  Log de la corrida: {report.log_path}")
+        return
+    if output_format == "json":
+        text = json.dumps(
+            {
+                "norma": result.norma,
+                "source": result.source,
+                "entries": result.entries,
+                "missing": [asdict(e) for e in result.missing],
+                "unlisted": [{"code": c, "name": n} for c, n in result.unlisted],
+                "mismatched": [
+                    {"code": c, "list_text": t, "name": n} for c, t, n in result.mismatched
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    else:
+        from app.services.impact import csv_text
+
+        table: list[list[object]] = [["tipo", "codigo", "lista_maestra", "catalogo"]]
+        table += [["falta en el corpus", e.code, e.text, ""] for e in result.missing]
+        table += [["no listado", c, "", n] for c, n in result.unlisted]
+        table += [["nombre distinto", c, t, n] for c, t, n in result.mismatched]
+        text = csv_text(table)
+    _write_output(text, destination, "Validación de la lista maestra")
 
 
 # ----------------------------------------------------------------------------- consultas
@@ -445,57 +640,154 @@ def impact(
     ] = None,
 ) -> None:
     """Posibles documentos a revisar si cambia CODE (quienes lo citan, directa o indirectamente)."""
+    _check_format(output, ("table", "json", "csv"))
+    (result,) = _traversals(code, norma, depth, types, groups, impact=(True,))
+    if output == "csv":
+        text = impact_to_csv(result)
+    elif output == "json":
+        text = json.dumps(_traversal_json(result), ensure_ascii=False, indent=2)
+    else:
+        text = _impact_table(result)
+    _write_output(text, destination, "Impacto")
+
+
+@app.command("related")
+def related(
+    code: Annotated[str, typer.Argument(help="Código del documento a modificar")],
+    norma: Annotated[
+        str | None, typer.Option("--norma", "-n", help="Norma (si el código está en varias)")
+    ] = None,
+    depth: Annotated[int | None, typer.Option("--depth", "-d", help="Profundidad")] = None,
+    citers: Annotated[
+        bool,
+        typer.Option("--citers", help="Agregar quienes lo citan (posibles documentos a revisar)"),
+    ] = False,
+    output: Annotated[str, typer.Option("--format", help="table, json o csv")] = "table",
+    destination: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Archivo de salida")
+    ] = None,
+    types: Annotated[
+        list[str] | None, typer.Option("--type", help="Mostrar solo estos tipos (PR, PO…)")
+    ] = None,
+    groups: Annotated[
+        list[str] | None, typer.Option("--group", help="Solo relaciones de estos grupos")
+    ] = None,
+) -> None:
+    """Documentos relacionados con CODE: los que cita (directa o indirectamente) y, con
+    --citers, quienes lo citan. Es la lista de la vista "Documento a modificar"."""
+    _check_format(output, ("table", "json", "csv"))
+    kinds = (False, True) if citers else (False,)
+    cites, *rest = _traversals(code, norma, depth, types, groups, impact=kinds)
+    cited_by = rest[0] if rest else None
+    if output == "csv":
+        text = related_to_csv(cites, cited_by)
+    elif output == "json":
+        payload = {
+            "root_code": cites.root_code,
+            "root_norma": cites.root_norma,
+            "root_title": cites.root_title,
+            "root_resolved": cites.root_resolved,
+            "depth": cites.depth,
+            "cites": _traversal_json(cites),
+            "cited_by": _traversal_json(cited_by) if cited_by else None,
+        }
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+    else:
+        text = _related_table(cites, cited_by)
+    _write_output(text, destination, "Documentos relacionados")
+
+
+def _check_format(output: str, allowed: tuple[str, ...]) -> None:
+    if output not in allowed:
+        typer.echo(f"Error: --format debe ser {', '.join(allowed[:-1])} o {allowed[-1]}")
+        raise typer.Exit(code=2)
+
+
+def _traversals(
+    code: str,
+    norma: str | None,
+    depth: int | None,
+    types: list[str] | None,
+    groups: list[str] | None,
+    *,
+    impact: tuple[bool, ...],
+) -> list[TraversalResult]:
+    """Un recorrido por cada elemento de ``impact`` (True: quién lo cita; False: qué cita)
+    sobre el mismo grafo."""
     settings = get_settings()
     depth = depth or settings.default_depth
     with session_scope(_migrated_engine()) as session:
         node = _node_for(session, code, norma)
         filters = graph_service.GraphFilters(groups=frozenset(groups) if groups else None)
         nx_graph = graph_service.build_graph(session, filters)
+    selected = frozenset(t.upper() for t in types) if types else None
     try:
-        result = impacted_by(
-            nx_graph,
-            node,
-            depth,
-            max_depth=settings.max_depth,
-            types=frozenset(t.upper() for t in types) if types else None,
-        )
+        return [
+            (impacted_by if is_impact else dependencies_of)(
+                nx_graph, node, depth, max_depth=settings.max_depth, types=selected
+            )
+            for is_impact in impact
+        ]
     except (DepthOutOfRangeError, graph_service.DocumentNotInGraphError) as exc:
         typer.echo(f"Error: {exc}")
         raise typer.Exit(code=2) from exc
 
-    if output == "csv":
-        text = impact_to_csv(result)
-    elif output == "json":
-        payload = {
-            **asdict(result),
-            "direct": [asdict(i) for i in result.direct],
-            "indirect": [asdict(i) for i in result.indirect],
-            "summary": result.summary(),
-        }
-        payload.pop("items")
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-    else:
-        text = _impact_table(result)
+
+def _traversal_json(result: TraversalResult) -> dict[str, object]:
+    payload = {
+        **asdict(result),
+        "direct": [asdict(i) for i in result.direct],
+        "indirect": [asdict(i) for i in result.indirect],
+        "summary": result.summary(),
+    }
+    payload.pop("items")
+    return payload
+
+
+def _write_output(text: str, destination: Path | None, label: str) -> None:
     if destination is not None:
         destination.write_text(text, encoding="utf-8", newline="")
-        typer.echo(f"Impacto guardado en {destination}")
+        typer.echo(f"{label} guardado en {destination}")
     else:
         typer.echo(text.lstrip("﻿"))
 
 
+def _root_label(result: TraversalResult) -> str:
+    return (
+        f"{result.root_norma + '/' if result.root_norma else ''}{result.root_code}"
+        f"{'' if result.root_resolved else ' (código citado, sin documento)'}"
+    )
+
+
+def _item_lines(result: TraversalResult) -> list[str]:
+    return [
+        f"  {item.depth}  {item.code:14} {(item.norma or '-')[:20]:20} "
+        f"{(item.title or '')[:45]:45} {' → '.join(item.path)}"
+        for item in result.items
+    ]
+
+
 def _impact_table(result: TraversalResult) -> str:
     lines = [
-        f"Cambio en {result.root_norma + '/' if result.root_norma else ''}{result.root_code}"
-        f"{'' if result.root_resolved else ' (código citado, sin documento)'}"
-        f" — profundidad {result.depth}",
+        f"Cambio en {_root_label(result)} — profundidad {result.depth}",
         result.disclaimer,
         f"Directos: {len(result.direct)} · indirectos: {len(result.indirect)}",
     ]
-    for item in result.items:
-        lines.append(
-            f"  {item.depth}  {item.code:14} {(item.norma or '-')[:20]:20} "
-            f"{(item.title or '')[:45]:45} {' → '.join(item.path)}"
-        )
+    return "\n".join(lines + _item_lines(result))
+
+
+def _related_table(cites: TraversalResult, cited_by: TraversalResult | None) -> str:
+    lines = [
+        f"Documentos relacionados con {_root_label(cites)} — profundidad {cites.depth}",
+        f"Cita: {len(cites.direct)} directos · {len(cites.indirect)} indirectos",
+        *_item_lines(cites),
+    ]
+    if cited_by is not None:
+        lines += [
+            f"Lo citan: {len(cited_by.direct)} directos · {len(cited_by.indirect)} indirectos",
+            cited_by.disclaimer,
+            *_item_lines(cited_by),
+        ]
     return "\n".join(lines)
 
 

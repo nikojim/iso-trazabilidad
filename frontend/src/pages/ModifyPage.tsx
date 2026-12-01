@@ -15,19 +15,37 @@ import {
   Tabs,
   Typography,
 } from '@mui/material'
+import DownloadIcon from '@mui/icons-material/Download'
 import { Link as RouterLink } from 'react-router'
+import { apiUrl, documentPath } from '../api/client'
 import { useDependencies, useFullGraph, useHealth, useImpact } from '../api/hooks'
-import type { FullGraph, Traversal } from '../api/types'
+import type { FullGraph, Origin, Traversal } from '../api/types'
 import { DocumentPicker } from '../components/DocumentPicker'
 import { FullGraphView } from '../components/FullGraphView'
 import { GraphLegend } from '../components/GraphLegend'
 import { ImpactTable } from '../components/ImpactTable'
 import { QueryError } from '../components/QueryError'
 import { StatusChip } from '../components/StatusChip'
-import type { Highlight } from '../graph/toElements'
+import { withoutTextual, type Highlight } from '../graph/toElements'
 import { links, useUrlParams } from '../routing'
 
 type View = 'list' | 'graph'
+
+/** CSV con la misma lista que se muestra: lo que cita y, con el interruptor, quién lo cita. */
+function relatedCsvHref(
+  code: string,
+  norma: string | null | undefined,
+  depth: number,
+  citers: boolean,
+  origins: Origin[] | undefined,
+): string {
+  return apiUrl(documentPath(code, '/related.csv'), {
+    norma,
+    depth,
+    citers: citers ? 'true' : undefined,
+    origins,
+  })
+}
 
 function highlightOf(data: Traversal, citing: Traversal | undefined): Highlight {
   return {
@@ -109,17 +127,26 @@ export function ModifyPage() {
   const norma = params.get('norma')
   const view: View = params.get('tab') === 'graph' ? 'graph' : 'list'
   const showCiters = params.get('citers') === '1'
+  // Referencias textuales (menciones en el cuerpo): incluidas salvo `textual=0` en la URL.
+  const includeTextual = params.get('textual') !== '0'
+  const origins: Origin[] | undefined = includeTextual ? undefined : ['section']
   const limits = useHealth().data?.limits
   const maxDepth = limits?.max_depth ?? 10
   const depth = Math.min(params.getInt('depth', 1), maxDepth)
   const [draftDepth, setDraftDepth] = useState<number | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
 
-  const dependencies = useDependencies({ code, norma, depth })
+  const dependencies = useDependencies({ code, norma, depth, origins })
   const data = dependencies.data
-  const impact = useImpact({ code, norma, depth }, showCiters)
+  const impact = useImpact({ code, norma, depth, origins }, showCiters)
   const citing = showCiters ? impact.data : undefined
-  const full = useFullGraph(view === 'graph' && Boolean(data))
+  const fullQuery = useFullGraph(view === 'graph' && Boolean(data))
+  // El grafo completo se pide una vez; sin textuales se quitan sus aristas en el cliente.
+  const fullData = useMemo(
+    () => (fullQuery.data && !includeTextual ? withoutTextual(fullQuery.data) : fullQuery.data),
+    [fullQuery.data, includeTextual],
+  )
+  const full = { ...fullQuery, data: fullData }
   const highlight = useMemo(() => (data ? highlightOf(data, citing) : null), [data, citing])
   const presentTypes = useMemo(
     () => [...new Set(full.data?.nodes.map((node) => node.document_type) ?? [])].sort(),
@@ -178,6 +205,15 @@ export function ModifyPage() {
             }
             label="Mostrar también quién lo cita"
           />
+          <FormControlLabel
+            control={
+              <Switch
+                checked={includeTextual}
+                onChange={(_, checked) => params.update({ textual: checked ? null : '0' })}
+              />
+            }
+            label="Incluir referencias textuales"
+          />
         </Stack>
       </Paper>
 
@@ -207,11 +243,21 @@ export function ModifyPage() {
               {depth > 1 ? ` y ${data.indirect.length} indirectamente` : ''}
               {citing ? ` · lo cita${citerTotal === 1 ? '' : 'n'} ${citerTotal}` : ''}
             </Typography>
-            {data.root.resolved ? (
-              <Button component={RouterLink} to={links.document(data.root.code, data.root.norma)}>
-                Detalle
+            <Stack direction="row" spacing={1}>
+              {data.root.resolved ? (
+                <Button component={RouterLink} to={links.document(data.root.code, data.root.norma)}>
+                  Detalle
+                </Button>
+              ) : null}
+              <Button
+                variant="contained"
+                startIcon={<DownloadIcon />}
+                href={relatedCsvHref(data.root.code, data.root.norma, depth, showCiters, origins)}
+                download
+              >
+                Exportar CSV
               </Button>
-            ) : null}
+            </Stack>
           </Stack>
 
           <Tabs

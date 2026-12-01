@@ -62,6 +62,10 @@ export const handlers = [
     }
     return HttpResponse.json({ ...data.manualReferences, norma })
   }),
+  http.get('*/api/documents/:code/external-references', ({ request, params }) => {
+    track(request)
+    return HttpResponse.json(params.code === 'MC-SGG-435' ? data.externalReferences : [])
+  }),
   http.get('*/api/documents/:code/impact', ({ request, params }) => {
     track(request)
     if (params.code === 'XX-ABC-999') {

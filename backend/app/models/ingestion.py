@@ -36,6 +36,11 @@ class IngestionRun(Base):
     occurrences_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     duplicate_references_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     unresolved_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Referencias textuales (menciones en el cuerpo) y citas a normas externas.
+    textual_scanned_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    textual_references_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    textual_occurrences_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    external_references_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     log_path: Mapped[str | None] = mapped_column(String(1024))
 
     options_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)

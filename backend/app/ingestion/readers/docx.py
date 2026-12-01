@@ -2,7 +2,7 @@
 
 import zipfile
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,11 @@ from app.models.enums import FileFormat
 
 _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 _BODY_TEXT_OUTLINE_LEVEL = 9
+_FALSE_VALUES = {"0", "false", "off"}
+# Marcas de página dentro de un párrafo (en orden documental) para estimar la página.
+_RENDERED = "rendered"  # w:lastRenderedPageBreak: donde Word cortó la página al guardar
+_HARD = "hard"  # salto manual (w:br type=page, pageBreakBefore, salto de sección)
+_TEXT = "text"
 
 
 def read_docx(path: Path) -> DocumentContent:
@@ -33,7 +38,7 @@ def read_docx(path: Path) -> DocumentContent:
     walker.walk(document.element.body, document, in_toc=False)
     return DocumentContent(
         file_format=FileFormat.DOCX,
-        blocks=walker.blocks,
+        blocks=_with_estimated_pages(walker.blocks, walker.page_events),
         metadata=_metadata(document, path),
         header_texts=_header_texts(document),
         textbox_texts=walker.textboxes,
@@ -47,6 +52,8 @@ class _Walker:
     textboxes: list[str] = field(default_factory=list)
     paragraph_counter: int = 0
     table_counter: int = 0
+    # Marcas de página de cada párrafo, en orden documental (índice = paragraph_index).
+    page_events: list[list[str]] = field(default_factory=list)
 
     def walk(
         self,
@@ -84,6 +91,7 @@ class _Walker:
     ) -> None:
         index = self.paragraph_counter
         self.paragraph_counter += 1
+        self.page_events.append(_page_events(paragraph._p))
         self.textboxes.extend(_textbox_texts(paragraph))
         raw = paragraph.text
         if not raw.strip():
@@ -106,6 +114,79 @@ class _Walker:
                 is_bold=_is_bold(paragraph),
             )
         )
+
+
+def _page_events(p: Any) -> list[str]:
+    """Marcas de salto de página y comienzo de texto de un párrafo, en orden."""
+    events: list[str] = []
+    ppr = p.find(qn("w:pPr"))
+    before = ppr.find(qn("w:pageBreakBefore")) if ppr is not None else None
+    if before is not None and (before.get(qn("w:val")) or "true").casefold() not in _FALSE_VALUES:
+        events.append(_HARD)
+    for element in p.iter(qn("w:t"), qn("w:br"), qn("w:lastRenderedPageBreak")):
+        if any(a.tag == qn("w:txbxContent") for a in element.iterancestors()):
+            continue  # los cuadros de texto no avanzan la página del cuerpo
+        if element.tag == qn("w:t"):
+            if (element.text or "").strip() and (not events or events[-1] != _TEXT):
+                events.append(_TEXT)
+        elif element.tag == qn("w:lastRenderedPageBreak"):
+            events.append(_RENDERED)
+        elif element.get(qn("w:type")) == "page":
+            events.append(_HARD)
+    section = ppr.find(qn("w:sectPr")) if ppr is not None else None
+    if section is not None:
+        kind = section.find(qn("w:type"))
+        value = kind.get(qn("w:val")) if kind is not None else "nextPage"
+        if value != "continuous":
+            events.append(_HARD)
+    return events
+
+
+def _estimated_pages(page_events: list[list[str]]) -> list[int | None]:
+    """Página estimada de cada párrafo (la de su primer texto).
+
+    Si Word dejó marcas de paginación (``lastRenderedPageBreak``) se usan esas; un salto
+    manual seguido de una marca de Word cuenta una sola vez. Sin marcas de Word se usan solo
+    los saltos manuales. Sin ninguna marca no se estima nada (``None``).
+    """
+    flat = [event for events in page_events for event in events]
+    if _RENDERED not in flat and _HARD not in flat:
+        return [None] * len(page_events)
+    page = 1
+    seen_text = False
+    pending_hard = False  # salto manual todavía no confirmado por una marca de Word
+    pages: list[int | None] = []
+    for events in page_events:
+        first_text_page: int | None = None
+        for event in events:
+            if event == _TEXT:
+                seen_text = True
+                pending_hard = False
+                if first_text_page is None:
+                    first_text_page = page
+            elif not seen_text:
+                continue  # un salto antes del primer texto no crea una página en blanco
+            elif event == _HARD:
+                page += 1
+                pending_hard = True
+            elif pending_hard:
+                pending_hard = False  # Word marcó el mismo salto: no contarlo dos veces
+            else:
+                page += 1
+        pages.append(first_text_page if first_text_page is not None else page)
+    return pages
+
+
+def _with_estimated_pages(blocks: list[TextBlock], page_events: list[list[str]]) -> list[TextBlock]:
+    pages = _estimated_pages(page_events)
+    if all(page is None for page in pages):
+        return blocks
+    return [
+        replace(block, page=pages[block.paragraph_index], page_estimated=True)
+        if block.paragraph_index is not None and block.paragraph_index < len(pages)
+        else block
+        for block in blocks
+    ]
 
 
 def _style_chain(style: BaseStyle | None) -> Iterator[BaseStyle]:

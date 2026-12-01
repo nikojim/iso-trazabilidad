@@ -10,6 +10,10 @@ citados que todavía no tienen documento (o que son ambiguos entre normas) son n
 virtuales con el código como clave (``resolved=False``). Las aristas entre normas distintas
 llevan ``cross_norma=True``. SQLite es la fuente de verdad: el grafo es efímero y se cachea
 por ``graph_version``.
+
+Una relación de la sección REFERENCIAS y una mención en el cuerpo (referencia textual) entre
+los mismos documentos son **una** arista con ``origin = section | textual | both``. Por
+defecto las menciones textuales de confianza baja no entran al grafo (``min_confidence``).
 """
 
 import itertools
@@ -26,7 +30,7 @@ from sqlalchemy.orm import Session, aliased
 
 from app.db.meta import get_graph_version
 from app.ingestion.codes import split_code
-from app.models import Document, DocumentReference
+from app.models import Confidence, Document, DocumentReference, ReferenceOrigin
 
 Direction = Literal["in", "out", "both"]
 GRAPH_NAME = "iso-trace"
@@ -41,6 +45,20 @@ class GraphFilters:
     groups: frozenset[str] | None = None  # tipos de relación (general, procedimientos…)
     include_unresolved: bool = True
     include_inactive: bool = False
+    # Origen de las relaciones (sección REFERENCIAS, menciones en el cuerpo); None = ambos.
+    origins: frozenset[ReferenceOrigin] | None = None
+    # Confianza mínima de una referencia textual para entrar al grafo.
+    min_confidence: Confidence = Confidence.MEDIUM
+
+    def accepts(self, reference: DocumentReference) -> bool:
+        if self.origins is not None and reference.origin not in self.origins:
+            return False
+        if self.groups is not None and reference.group_name not in self.groups:
+            return False
+        if reference.origin is ReferenceOrigin.TEXTUAL:
+            confidence = reference.confidence or Confidence.LOW
+            return confidence.rank >= self.min_confidence.rank
+        return True
 
 
 DEFAULT_FILTERS = GraphFilters()
@@ -88,7 +106,8 @@ def list_normas(session: Session) -> list[NormaSummary]:
         )
         .join(source, DocumentReference.source_document_id == source.id)
         .outerjoin(target, DocumentReference.target_document_id == target.id)
-        .where(source.is_active.is_(True))
+        # Totales de la sección REFERENCIAS; las menciones textuales se informan aparte.
+        .where(source.is_active.is_(True), DocumentReference.origin == ReferenceOrigin.SECTION)
         .group_by(source.norma)
     ).all()
     references = {name: tuple(counts) for name, *counts in reference_rows}
@@ -122,7 +141,7 @@ def build_graph(session: Session, filters: GraphFilters = DEFAULT_FILTERS) -> nx
         .order_by(DocumentReference.id)
     )
     for reference in references:
-        if filters.groups is not None and reference.group_name not in filters.groups:
+        if not filters.accepts(reference):
             continue
         source_doc = documents[reference.source_document_id]
         target_doc = documents.get(reference.target_document_id or -1)
@@ -134,16 +153,47 @@ def build_graph(session: Session, filters: GraphFilters = DEFAULT_FILTERS) -> nx
                 graph.add_node(target, **_virtual_attrs(target, reference.target_title_hint))
         else:
             target = node_key(target_doc.norma, target_doc.code)
-        graph.add_edge(
+        _add_reference_edge(
+            graph,
             node_key(source_doc.norma, source_doc.code),
+            target,
+            reference,
+            cross_norma=target_doc is not None and target_doc.norma != source_doc.norma,
+        )
+    return graph
+
+
+def _add_reference_edge(
+    graph: nx.DiGraph, source: str, target: str, reference: DocumentReference, *, cross_norma: bool
+) -> None:
+    """Agrega la arista o la combina con la del otro origen (sección + texto = ``both``)."""
+    textual = reference.origin is ReferenceOrigin.TEXTUAL
+    confidence = reference.confidence.value if textual and reference.confidence else None
+    if not graph.has_edge(source, target):
+        graph.add_edge(
+            source,
             target,
             group=reference.group_name,
             occurrences=reference.occurrence_count,
             mixed_groups=reference.has_mixed_groups,
             title_hint=reference.target_title_hint,
-            cross_norma=target_doc is not None and target_doc.norma != source_doc.norma,
+            cross_norma=cross_norma,
+            origin=reference.origin.value,
+            confidence=confidence,
+            textual_occurrences=reference.occurrence_count if textual else 0,
         )
-    return graph
+        return
+    data = graph.edges[source, target]
+    data["origin"] = "both"
+    data["occurrences"] += reference.occurrence_count
+    if textual:
+        data["confidence"] = confidence
+        data["textual_occurrences"] = reference.occurrence_count
+    else:
+        # La relación de la sección define el grupo y el título con que se cita.
+        data["group"] = reference.group_name
+        data["mixed_groups"] = reference.has_mixed_groups
+        data["title_hint"] = reference.target_title_hint or data["title_hint"]
 
 
 def _document_attrs(doc: Document) -> dict[str, Any]:

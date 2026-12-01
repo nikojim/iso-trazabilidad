@@ -13,13 +13,16 @@ from sqlalchemy.orm import Session
 
 from app.db.meta import bump_graph_version
 from app.ingestion.codes import split_code
+from app.ingestion.textual import BODY_GROUP, ExternalCitation, TextualHit, standard_matches_norma
 from app.ingestion.types import ExtractionResult, Issue, ReferenceHit
 from app.models import (
     Document,
     DocumentReference,
+    ExternalReference,
     ExtractionStatus,
     QualityIssue,
     ReferenceOccurrence,
+    ReferenceOrigin,
     Severity,
 )
 from app.models.base import utcnow
@@ -72,16 +75,46 @@ class SyncOutcome:
 # ----------------------------------------------------------------------------- incidencias
 
 
-def close_open_issues(session: Session, *, document_id: int | None, file_path: str) -> None:
-    """Cierra las incidencias abiertas del documento (o del archivo, si no hay documento)."""
+# Incidencias del escaneo textual: las cierra y renueva solo ese escaneo, no la ingesta.
+TEXTUAL_ISSUE_TYPES = frozenset(
+    {"ambiguous_title_reference", "textual_scan_skipped", "textual_read_error"}
+)
+# Incidencias de la validación contra la lista maestra: las renueva solo esa validación.
+MASTER_LIST_ISSUE_TYPES = frozenset(
+    {
+        "master_list_missing_document",
+        "master_list_unlisted_document",
+        "master_list_title_mismatch",
+    }
+)
+_PRESERVED_ISSUE_TYPES = TEXTUAL_ISSUE_TYPES | MASTER_LIST_ISSUE_TYPES
+
+
+def close_open_issues(
+    session: Session,
+    *,
+    document_id: int | None,
+    file_path: str,
+    only: Iterable[str] | None = None,
+) -> None:
+    """Cierra las incidencias abiertas del documento (o del archivo, si no hay documento).
+
+    Sin ``only`` cierra todas salvo las del escaneo textual y la lista maestra, que tienen su
+    propio ciclo; con ``only``, solo esos tipos.
+    """
     condition = (
         QualityIssue.document_id == document_id
         if document_id is not None
         else (QualityIssue.file_path == file_path) & QualityIssue.document_id.is_(None)
     )
+    types = (
+        QualityIssue.issue_type.in_(list(only))
+        if only is not None
+        else QualityIssue.issue_type.not_in(list(_PRESERVED_ISSUE_TYPES))
+    )
     session.execute(
         update(QualityIssue)
-        .where(condition, QualityIssue.resolved_at.is_(None))
+        .where(condition, types, QualityIssue.resolved_at.is_(None))
         .values(resolved_at=utcnow())
     )
 
@@ -164,14 +197,15 @@ def publish(
         stats = replace_references(session, document, result.references)
         document.references_sha256 = sha256
     elif result.status is ExtractionStatus.NO_SECTION:
-        if document.outgoing_references:
+        section_references = _of_origin(document, ReferenceOrigin.SECTION)
+        if section_references:
             issues.append(
                 Issue(
                     "section_lost",
                     Severity.WARNING,
                     "El documento ya no tiene sección REFERENCIAS; se conservan las referencias "
                     "vigentes",
-                    {"references": len(document.outgoing_references)},
+                    {"references": len(section_references)},
                 )
             )
         else:
@@ -273,11 +307,15 @@ def _apply_file_fields(
 # ----------------------------------------------------------------------------- referencias
 
 
+def _of_origin(document: Document, origin: ReferenceOrigin) -> list[DocumentReference]:
+    return [ref for ref in document.outgoing_references if ref.origin is origin]
+
+
 def replace_references(
     session: Session, document: Document, hits: list[ReferenceHit]
 ) -> ReferenceStats:
-    """Diff del conjunto de referencias del documento, con la resolución de cada destino."""
-    current = {ref.target_code: ref for ref in document.outgoing_references}
+    """Diff de las referencias de la sección REFERENCIAS (no toca las textuales)."""
+    current = {ref.target_code: ref for ref in _of_origin(document, ReferenceOrigin.SECTION)}
     wanted = {hit.code: hit for hit in hits}
     stats = ReferenceStats(
         total=len(wanted),
@@ -294,21 +332,12 @@ def replace_references(
     for code, hit in wanted.items():
         reference = current.get(code)
         if reference is None:
-            reference = DocumentReference(target_code=code)
+            reference = DocumentReference(target_code=code, origin=ReferenceOrigin.SECTION)
             document.outgoing_references.append(reference)
             stats.added += 1
         elif _evidence_key(reference) != _hit_key(hit):
             stats.changed = True
-        resolution = choose_target(document.norma, candidates.get(code, []))
-        if resolution.target_id is None:
-            stats.unresolved += 1
-            if resolution.ambiguous_normas:
-                stats.ambiguous.append(code)
-        elif resolution.cross_norma:
-            stats.cross_norma += 1
-        else:
-            stats.same_norma += 1
-        reference.target_document_id = resolution.target_id
+        _resolve(reference, document, candidates.get(code, []), stats)
         reference.group_name = hit.group
         reference.has_mixed_groups = hit.has_mixed_groups
         reference.occurrence_count = len(hit.occurrences)
@@ -324,12 +353,144 @@ def replace_references(
                 cell_index=o.cell_index,
                 raw_text=o.raw_text,
                 evidence_excerpt=o.evidence_excerpt,
+                page_estimated=o.page_estimated,
             )
             for o in hit.occurrences
         ]
     session.flush()
     stats.changed = stats.changed or bool(stats.added or stats.removed)
     return stats
+
+
+def _resolve(
+    reference: DocumentReference,
+    document: Document,
+    candidates: list[tuple[int, str]],
+    stats: ReferenceStats,
+) -> None:
+    resolution = choose_target(document.norma, candidates)
+    if resolution.target_id is None:
+        stats.unresolved += 1
+        if resolution.ambiguous_normas:
+            stats.ambiguous.append(reference.target_code)
+    elif resolution.cross_norma:
+        stats.cross_norma += 1
+    else:
+        stats.same_norma += 1
+    reference.target_document_id = resolution.target_id
+
+
+def replace_textual_references(
+    session: Session, document: Document, hits: list[TextualHit]
+) -> ReferenceStats:
+    """Diff de las referencias textuales (menciones en el cuerpo); no toca las de sección."""
+    current = {ref.target_code: ref for ref in _of_origin(document, ReferenceOrigin.TEXTUAL)}
+    wanted = {hit.code: hit for hit in hits}
+    stats = ReferenceStats(
+        total=len(wanted),
+        occurrences=sum(len(hit.occurrences) for hit in hits),
+        duplicates=sum(1 for hit in hits if len(hit.occurrences) > 1),
+    )
+    for code, reference in current.items():
+        if code not in wanted:
+            document.outgoing_references.remove(reference)
+            stats.removed += 1
+    candidates = active_candidates(session, wanted)
+    for code, hit in wanted.items():
+        reference = current.get(code)
+        if reference is None:
+            reference = DocumentReference(target_code=code, origin=ReferenceOrigin.TEXTUAL)
+            document.outgoing_references.append(reference)
+            stats.added += 1
+        elif _textual_key(reference) != _textual_hit_key(hit):
+            stats.changed = True
+        _resolve(reference, document, candidates.get(code, []), stats)
+        reference.group_name = BODY_GROUP
+        reference.has_mixed_groups = False
+        reference.confidence = hit.confidence
+        reference.occurrence_count = len(hit.occurrences)
+        reference.target_title_hint = hit.title_hint
+        reference.occurrences = [
+            ReferenceOccurrence(
+                group_name=BODY_GROUP,
+                ordinal=o.ordinal,
+                page_number=o.page_number,
+                page_estimated=o.page_estimated,
+                paragraph_index=o.paragraph_index,
+                table_index=o.table_index,
+                row_index=o.row_index,
+                cell_index=o.cell_index,
+                raw_text=o.raw_text,
+                evidence_excerpt=o.evidence_excerpt,
+                matched_by=o.matched_by.value,
+                confidence=o.confidence,
+                trigger=o.trigger,
+                section_heading=o.section_heading,
+                target_section=o.target_section,
+            )
+            for o in hit.occurrences
+        ]
+    session.flush()
+    stats.changed = stats.changed or bool(stats.added or stats.removed)
+    return stats
+
+
+def replace_external_references(
+    session: Session, document: Document, citations: list[ExternalCitation], normas: list[str]
+) -> bool:
+    """Reemplaza las citas a normas externas del documento; devuelve si cambiaron."""
+    before = [
+        (e.standard, e.year, e.clause, e.page_number, e.raw_text)
+        for e in document.external_references
+    ]
+    after = [(c.standard, c.year, c.clause, c.page_number, c.raw_text) for c in citations]
+    document.external_references = [
+        ExternalReference(
+            standard=c.standard,
+            year=c.year,
+            clause=c.clause,
+            norma_link=next((n for n in normas if standard_matches_norma(c.standard, n)), None),
+            ordinal=c.ordinal,
+            page_number=c.page_number,
+            page_estimated=c.page_estimated,
+            paragraph_index=c.paragraph_index,
+            raw_text=c.raw_text,
+            evidence_excerpt=c.evidence_excerpt,
+            section_heading=c.section_heading,
+        )
+        for c in citations
+    ]
+    session.flush()
+    return before != after
+
+
+def _textual_key(reference: DocumentReference) -> tuple[object, ...]:
+    return (
+        reference.confidence,
+        reference.target_title_hint,
+        tuple(
+            (o.page_number, o.raw_text, o.matched_by, o.confidence, o.trigger, o.target_section)
+            for o in reference.occurrences
+        ),
+    )
+
+
+def _textual_hit_key(hit: TextualHit) -> tuple[object, ...]:
+    return (
+        hit.confidence,
+        hit.title_hint,
+        tuple(
+            (
+                o.page_number,
+                o.raw_text,
+                o.matched_by.value,
+                o.confidence,
+                o.trigger,
+                o.target_section,
+            )
+            for o in hit.occurrences
+        ),
+    )
 
 
 def _evidence_key(reference: DocumentReference) -> tuple[object, ...]:

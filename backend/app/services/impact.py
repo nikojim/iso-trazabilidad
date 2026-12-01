@@ -8,6 +8,7 @@ confirmación de que deban modificarse (CLAUDE.md, regla 10).
 
 import csv
 import io
+import itertools
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -34,6 +35,8 @@ class TraversalItem:
     depth: int
     path: tuple[str, ...]  # códigos en el sentido de las aristas: cada paso "cita a" el siguiente
     resolved: bool
+    # La ruta pasa por al menos una mención en el cuerpo (no declarada en REFERENCIAS).
+    via_textual: bool = False
 
     @property
     def relation(self) -> str:
@@ -122,6 +125,9 @@ def _traverse(
         while chain[-1] != root:
             chain.append(reached[chain[-1]][1])
         ordered = chain if kind == "impact" else list(reversed(chain))
+        via_textual = any(
+            graph.edges[a, b].get("origin") == "textual" for a, b in itertools.pairwise(ordered)
+        )
         items.append(
             TraversalItem(
                 code=data["code"],
@@ -132,6 +138,7 @@ def _traverse(
                 depth=distance,
                 path=tuple(graph.nodes[n]["code"] for n in ordered),
                 resolved=data["resolved"],
+                via_textual=via_textual,
             )
         )
     items.sort(key=lambda item: (item.depth, item.code, item.norma or ""))
@@ -160,18 +167,45 @@ CSV_COLUMNS = [
     "profundidad",
     "relacion",
     "ruta",
+    "origen",
 ]
 
 
-def impact_to_csv(result: TraversalResult, generated_at: datetime | None = None) -> str:
-    """CSV para Excel en español: UTF-8 con BOM y separador ``;``; la primera fila es la leyenda."""
-    generated = (generated_at or datetime.now(UTC)).strftime("%Y-%m-%d %H:%M")
+RELATED_CSV_COLUMNS = [
+    "norma_documento",
+    "documento",
+    "fecha",
+    "profundidad_maxima",
+    "sentido",
+    "norma",
+    "codigo",
+    "titulo",
+    "tipo",
+    "profundidad",
+    "relacion",
+    "resuelto",
+    "ruta",
+    "origen",
+]
+
+
+def _timestamp(generated_at: datetime | None) -> str:
+    return (generated_at or datetime.now(UTC)).strftime("%Y-%m-%d %H:%M")
+
+
+def csv_text(rows: list[list[object]]) -> str:
+    """CSV para Excel en español: UTF-8 con BOM, separador ``;`` y fin de línea CRLF."""
     buffer = io.StringIO()
-    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
-    writer.writerow([result.disclaimer])
-    writer.writerow(CSV_COLUMNS)
+    csv.writer(buffer, delimiter=";", lineterminator="\r\n").writerows(rows)
+    return "﻿" + buffer.getvalue()
+
+
+def impact_to_csv(result: TraversalResult, generated_at: datetime | None = None) -> str:
+    """Impacto en CSV para Excel; la primera fila es la leyenda."""
+    generated = _timestamp(generated_at)
+    rows: list[list[object]] = [[result.disclaimer], CSV_COLUMNS]
     for item in result.items:
-        writer.writerow(
+        rows.append(
             [
                 result.root_norma or "",
                 result.root_code,
@@ -184,6 +218,47 @@ def impact_to_csv(result: TraversalResult, generated_at: datetime | None = None)
                 item.depth,
                 item.relation,
                 " → ".join(item.path),
+                _origin_label(item),
             ]
         )
-    return "﻿" + buffer.getvalue()
+    return csv_text(rows)
+
+
+def _origin_label(item: TraversalItem) -> str:
+    return "texto" if item.via_textual else "referencias"
+
+
+def related_to_csv(
+    cites: TraversalResult,
+    cited_by: TraversalResult | None = None,
+    generated_at: datetime | None = None,
+) -> str:
+    """Documentos relacionados en CSV para Excel: lo que el documento cita y, si se pide,
+    quienes lo citan (posibles documentos a revisar). La primera fila es la leyenda."""
+    generated = _timestamp(generated_at)
+    legend = f"Documentos que cita {cites.root_code}"
+    if cited_by is not None:
+        legend += f" y documentos que lo citan. {cited_by.disclaimer}"
+    rows: list[list[object]] = [[legend], RELATED_CSV_COLUMNS]
+    sections = [("cita", cites)] + ([("lo cita", cited_by)] if cited_by is not None else [])
+    for direction, result in sections:
+        for item in result.items:
+            rows.append(
+                [
+                    cites.root_norma or "",
+                    cites.root_code,
+                    generated,
+                    result.depth,
+                    direction,
+                    item.norma or "",
+                    item.code,
+                    item.title or "",
+                    item.document_type,
+                    item.depth,
+                    item.relation,
+                    "sí" if item.resolved else "no",
+                    " → ".join(item.path),
+                    _origin_label(item),
+                ]
+            )
+    return csv_text(rows)

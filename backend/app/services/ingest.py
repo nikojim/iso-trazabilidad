@@ -10,6 +10,7 @@ los demás ni borra sus referencias vigentes. Todo queda registrado en el log de
 import logging
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +19,7 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.db.session import session_scope
-from app.ingestion.config import ExtractionConfig
+from app.ingestion.config import ExtractionConfig, TextualConfig
 from app.ingestion.extractor import extract_document
 from app.ingestion.fingerprint import extraction_fingerprint
 from app.ingestion.readers import detect_format
@@ -35,10 +36,27 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.services import sync
+from app.services.catalog_file import CatalogChanges, build_catalogs
 from app.services.editions import Edition, choose_edition
+from app.services.master_list import (
+    MasterListError,
+    MasterListResult,
+    locate_master_list,
+    read_master_list,
+    store_issues,
+    validate_master_list,
+)
 from app.services.resolution import ResolutionChange, active_candidates, reresolve_code
 from app.services.run_log import RunLogger, prune_logs
-from app.services.scanner import ScannedFile, describe_file, resolve_within, scan, sha256_of
+from app.services.scanner import (
+    ScannedFile,
+    describe_file,
+    relative_path,
+    resolve_within,
+    scan,
+    sha256_of,
+)
+from app.services.textual_scan import TextualScanReport, TextualScanService
 
 STALE_RUN_AFTER = timedelta(hours=6)
 ERROR_STATUSES = frozenset({ExtractionStatus.ERROR, ExtractionStatus.SOURCE_CODE_UNRESOLVED})
@@ -87,18 +105,28 @@ class IngestReport:
     missing: list[str] = field(default_factory=list)
     unsupported_count: int = 0
     root_files: list[str] = field(default_factory=list)  # sueltos en la raíz, sin norma
+    scanned_count: int = 0  # archivos procesables encontrados en esta corrida
     warning_count: int = 0
     log_path: str | None = None
     # Estado del grafo completo al terminar (las referencias se re-resuelven durante la corrida).
     graph_state: "GraphState | None" = None
+    # Después de publicar: catálogo por norma, referencias textuales y listas maestras.
+    catalog: list[CatalogChanges] = field(default_factory=list)
+    textual: TextualScanReport | None = None
+    master_lists: list[MasterListResult] = field(default_factory=list)
+    post_errors: int = 0  # fallas del catálogo, del escaneo textual o de una lista maestra
 
     def count(self, *actions: str) -> int:
         return sum(1 for f in self.files if f.action in actions)
 
     @property
     def error_count(self) -> int:
-        return self.count("blocked", "error") + sum(
-            1 for f in self.files if f.action == "unpublished" and f.status in ERROR_STATUSES
+        textual_errors = self.textual.count("error") if self.textual else 0
+        return (
+            self.count("blocked", "error")
+            + sum(1 for f in self.files if f.action == "unpublished" and f.status in ERROR_STATUSES)
+            + textual_errors
+            + self.post_errors
         )
 
     def _stats_sum(self, attribute: str) -> int:
@@ -172,6 +200,9 @@ class IngestionService:
         log_level: str = "INFO",
         log_keep: int = 0,
         log_max_age_days: int = 0,
+        catalog_dir: Path | None = None,
+        textual_config: TextualConfig | None = None,
+        master_lists: dict[str, str] | None = None,
     ) -> None:
         self.engine = engine
         self.root = documents_dir.resolve()
@@ -181,6 +212,10 @@ class IngestionService:
         self.log_level = log_level
         self.log_keep = log_keep
         self.log_max_age_days = log_max_age_days
+        # Sin carpeta de catálogo no se genera el catálogo ni se buscan referencias textuales.
+        self.catalog_dir = catalog_dir
+        self.textual_config = textual_config or TextualConfig()
+        self.master_lists = master_lists or {}
 
     # ------------------------------------------------------------------ API pública
 
@@ -215,6 +250,168 @@ class IngestionService:
         )
         return self._run(RunMode.SINGLE, path, [described], 0, forced, full_tree=False)
 
+    def scan_textual(self, *, force: bool = False, force_unlock: bool = False) -> IngestReport:
+        """Regenera el catálogo y re-escanea las referencias textuales, sin re-ingerir."""
+        if self.catalog_dir is None:
+            raise ValueError("Falta la carpeta del catálogo (ISO_CATALOG_DIR)")
+        options = IngestOptions(force_unlock=force_unlock)
+        return self._side_run(
+            RunMode.TEXTUAL,
+            options,
+            lambda run_id, report, log: self._after_publish(
+                run_id, report, log, force_textual=force, master_lists=False
+            ),
+        )
+
+    def validate_master_list(
+        self,
+        *,
+        code: str | None = None,
+        file: Path | None = None,
+        norma: str | None = None,
+        force_unlock: bool = False,
+    ) -> IngestReport:
+        """Valida el catálogo de una norma contra su lista maestra (``code`` o ``file``)."""
+        if self.catalog_dir is None:
+            raise ValueError("Falta la carpeta del catálogo (ISO_CATALOG_DIR)")
+        if (code is None) == (file is None):
+            raise ValueError("Indicar el código de la lista maestra o su archivo, no ambos")
+
+        def work(run_id: int, report: IngestReport, log: RunLogger) -> None:
+            assert self.catalog_dir is not None
+            with session_scope(self.engine) as session:
+                report.catalog = build_catalogs(session, self.catalog_dir)
+            _log_catalog(log, report.catalog)
+            report.master_lists.append(
+                self._validate_master(run_id, log, code=code, file=file, norma=norma)
+            )
+
+        return self._side_run(RunMode.VALIDATION, IngestOptions(force_unlock=force_unlock), work)
+
+    def _side_run(
+        self,
+        mode: RunMode,
+        options: IngestOptions,
+        work: Callable[[int, "IngestReport", RunLogger], None],
+    ) -> IngestReport:
+        """Corrida sin ingesta de archivos (escaneo textual o validación), con su log."""
+        run_id = self._start_run(mode, self.root, options)
+        log = RunLogger(self.log_dir, run_id=run_id, level=self.log_level)
+        report = IngestReport(run_id, mode, None, log_path=str(log.path) if log.path else None)
+        started = time.monotonic()
+        try:
+            log.info("inicio", corrida=run_id, modo=mode.value, ruta=str(self.root))
+            try:
+                work(run_id, report, log)
+            except Exception as exc:
+                log.exception("corrida_fallida", exc, corrida=run_id)
+                self._finish_run(run_id, report, RunStatus.FAILED)
+                _log_summary(log, report, started)
+                raise
+            status = (
+                RunStatus.COMPLETED if report.error_count == 0 else RunStatus.COMPLETED_WITH_ERRORS
+            )
+            self._finish_run(run_id, report, status)
+            _log_summary(log, report, started)
+            return report
+        finally:
+            self._prune_logs(log)
+            log.close()
+
+    # ------------------------------------------------------------------ después de publicar
+
+    def _textual_service(self) -> TextualScanService:
+        assert self.catalog_dir is not None
+        return TextualScanService(
+            self.engine,
+            self.root,
+            self.catalog_dir,
+            self.config,
+            self.textual_config,
+            self.fingerprint,
+        )
+
+    def _after_publish(
+        self,
+        run_id: int,
+        report: IngestReport,
+        log: RunLogger,
+        *,
+        force_textual: bool = False,
+        master_lists: bool = True,
+    ) -> None:
+        """Catálogo por norma -> referencias textuales -> listas maestras configuradas.
+
+        Una falla acá no deshace la ingesta (los documentos ya están publicados): se registra
+        como error de la corrida.
+        """
+        if self.catalog_dir is None:
+            return
+        try:
+            with session_scope(self.engine) as session:
+                report.catalog = build_catalogs(session, self.catalog_dir)
+            _log_catalog(log, report.catalog)
+        except Exception as exc:
+            report.post_errors += 1
+            log.exception("catalogo_fallido", exc, carpeta=str(self.catalog_dir))
+            return
+        try:
+            report.textual = self._textual_service().scan(
+                run_id=run_id, log=log, force=force_textual
+            )
+        except Exception as exc:
+            report.post_errors += 1
+            log.exception("textual_fallido", exc)
+        if not master_lists:
+            return
+        for norma, code in sorted(self.master_lists.items()):
+            try:
+                report.master_lists.append(
+                    self._validate_master(run_id, log, code=code, norma=norma)
+                )
+            except (MasterListError, OSError) as exc:
+                report.post_errors += 1
+                log.error("lista_maestra_error", norma=norma, codigo=code, error=str(exc))
+
+    def _validate_master(
+        self,
+        run_id: int,
+        log: RunLogger,
+        *,
+        code: str | None = None,
+        file: Path | None = None,
+        norma: str | None = None,
+    ) -> MasterListResult:
+        assert self.catalog_dir is not None
+        if file is not None:
+            path = resolve_within(file, self.root)
+            rel = relative_path(path, self.root)
+            norma = norma or (rel.split("/")[0] if "/" in rel else None)
+            if not norma:
+                raise MasterListError("No se pudo deducir la norma de la lista: indicar --norma")
+        else:
+            assert code is not None
+            with session_scope(self.engine) as session:
+                path, norma = locate_master_list(session, self.root, code, norma)
+            rel = relative_path(path, self.root)
+        entries = read_master_list(path)
+        result = validate_master_list(
+            entries, self.catalog_dir, norma, source=rel, list_code=code.upper() if code else None
+        )
+        with session_scope(self.engine) as session:
+            store_issues(session, result, run_id)
+        log.log(
+            logging.INFO if result.ok else logging.WARNING,
+            "lista_maestra",
+            norma=norma,
+            archivo=rel,
+            entradas=result.entries,
+            faltantes=[e.code for e in result.missing] or None,
+            no_listados=[c for c, _ in result.unlisted] or None,
+            nombres_distintos=[c for c, _, _ in result.mismatched] or None,
+        )
+        return result
+
     # ------------------------------------------------------------------ corrida
 
     def _run(
@@ -236,6 +433,7 @@ class IngestionService:
             None,
             unsupported_count=unsupported,
             root_files=root_files,
+            scanned_count=len(files),
             log_path=str(log.path) if log.path else None,
         )
         started = time.monotonic()
@@ -253,7 +451,14 @@ class IngestionService:
                 codigo_manual=options.code_override,
             )
             _log_scan(log, files, unsupported, root_files)
+            if not files:
+                log.warning("sin_documentos", ruta=str(path))
             if options.dry_run:
+                if self.catalog_dir is not None:
+                    log.info(
+                        "catalogo_simulacion",
+                        accion="no se escribe el catálogo ni se buscan referencias textuales",
+                    )
                 return self._dry_run(files, options, report, log, started)
             assert run_id is not None
             try:
@@ -263,6 +468,7 @@ class IngestionService:
                     report.files.append(self._publish_one(item, run_id, options, log))
                 if full_tree:
                     report.missing = self._mark_missing({f.rel_path for f in files}, run_id, log)
+                self._after_publish(run_id, report, log)
             except Exception as exc:
                 log.exception("corrida_fallida", exc, corrida=run_id)
                 self._finish_run(run_id, report, RunStatus.FAILED)
@@ -356,6 +562,11 @@ class IngestionService:
             run.occurrences_count = report.occurrences_count
             run.duplicate_references_count = report.duplicate_references_count
             run.unresolved_count = report.unresolved_count
+            if report.textual is not None:
+                run.textual_scanned_count = report.textual.count("scanned")
+                run.textual_references_count = report.textual.references_count
+                run.textual_occurrences_count = report.textual.occurrences_count
+                run.external_references_count = report.textual.externals_count
             run.log_path = report.log_path
 
     # ------------------------------------------------------------------ extracción
@@ -711,7 +922,39 @@ def _log_summary(log: RunLogger, report: IngestReport, started: float) -> None:
         grafo_pendientes=state.unresolved if state else None,
         grafo_otra_norma=state.cross_norma if state else None,
         grafo_ambiguas=state.ambiguous if state else None,
+        catalogo_normas=len(report.catalog) or None,
+        catalogo_nuevos=sum(len(c.added) for c in report.catalog) or None,
+        textual_escaneados=report.textual.count("scanned") if report.textual else None,
+        textual_sin_cambios=report.textual.up_to_date if report.textual else None,
+        textual_referencias=report.textual.references_count if report.textual else None,
+        textual_ocurrencias=report.textual.occurrences_count if report.textual else None,
+        normas_externas=report.textual.externals_count if report.textual else None,
+        listas_maestras=len(report.master_lists) or None,
     )
+
+
+def _log_catalog(log: RunLogger, changes: list[CatalogChanges]) -> None:
+    for change in changes:
+        log.info(
+            "catalogo",
+            norma=change.norma,
+            archivo=str(change.path),
+            entradas=change.total,
+            nuevos=len(change.added) or None,
+            actualizados=len(change.updated) or None,
+            baja=len(change.retired) or None,
+            manuales=change.manual or None,
+        )
+        for problem in change.problems:
+            log.warning("catalogo_fila_ignorada", norma=change.norma, detalle=problem)
+        for code, (name, title) in change.name_differs.items():
+            log.info(
+                "catalog_name_differs",
+                norma=change.norma,
+                codigo=code,
+                catalogo=name,
+                titulo_en_base=title,
+            )
 
 
 def _no_section_count(report: IngestReport) -> int:

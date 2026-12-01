@@ -28,5 +28,10 @@ export type UnresolvedPage = Schemas['Page_UnresolvedOut_']
 export type Run = Schemas['RunOut']
 export type RunPage = Schemas['Page_RunOut_']
 export type ErrorBody = Schemas['ErrorBody']
+export type ExternalReference = Schemas['ExternalReferenceOut']
+export type StandardCitation = Schemas['StandardCitationOut']
+
+/** Origen de una relación: sección REFERENCIAS o mención en el cuerpo (referencia textual). */
+export type Origin = 'section' | 'textual'
 
 export type Direction = 'in' | 'out' | 'both'

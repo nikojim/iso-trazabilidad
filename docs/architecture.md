@@ -62,9 +62,20 @@ Las referencias solo se reemplazan cuando el estado es `ok`, `no_references` o `
 
 Una sola corrida de escritura a la vez: una corrida en estado `running` bloquea las demás. Si quedó colgada más de 6 h, o con `--force-unlock`, se marca `interrupted` y se libera.
 
+### Después de publicar: catálogo, referencias textuales y listas maestras
+
+Con `ISO_CATALOG_DIR` configurado, al terminar la publicación (y la marca de faltantes) la corrida sigue con:
+
+1. **Catálogo por norma** (`services/catalog_file.py`): regenera `ISO_CATALOG_DIR/<norma>.csv` desde la base. **Gana el archivo**: se conservan el nombre, los alias y las filas manuales; se agregan los nuevos y se actualizan fecha y estado (`activo`/`baja`). Escritura atómica. Log: una línea `catalogo` por norma.
+2. **Escaneo textual** (`services/textual_scan.py` + `ingestion/textual.py`): por cada documento PDF/DOCX activo cuyo archivo o huella textual cambió, relee el archivo, separa el cuerpo (fuera de REFERENCIAS, sin encabezados/pies, índice ni cuadros de texto) y busca códigos, nombres, alias y nombres aproximados del catálogo, normas externas y secciones citadas. Cada documento se escribe en su propia transacción (`sync.replace_textual_references` y `replace_external_references`); una falla de lectura conserva lo vigente. Log: una línea `textual` por documento y `textual_resumen`.
+3. **Listas maestras** (`services/master_list.py`), si `ISO_MASTER_LISTS` las define: compara la lista con el catálogo y guarda las incidencias `master_list_*`.
+
+Una falla en estos pasos no deshace la ingesta (los documentos ya están publicados): se registra con traceback y la corrida termina `completed_with_errors`. `iso-trace escanear-textuales` y `iso-trace validar-lista-maestra` corren los pasos 1-2 o 1 y 3 como corridas propias (modos `textual` y `validation`). En `--dry-run` no se escribe nada.
+
 ## Grafo e impacto
 
 - `graph.build_graph(session, filters)` arma un único `nx.DiGraph` con todas las normas. El id de un nodo documento es `"norma/código"`; los códigos citados sin documento (o ambiguos) son nodos virtuales con el código como id y `resolved=False`. La arista `A → B` significa que **A cita a B** y lleva `cross_norma` si une normas distintas.
+- Una referencia de la sección y una mención textual entre los mismos documentos son **una** arista con `origin = both` (`section` o `textual` si hay una sola). `GraphFilters` agrega `origins` y `min_confidence` (por defecto `media`): las menciones de confianza baja no entran al grafo. Ciclos, aislados y las incidencias sobre títulos citados se calculan solo con lo declarado en REFERENCIAS; `textual_not_declared` informa las menciones no declaradas.
 - `GraphCache` guarda el grafo en memoria del proceso de la API por filtros y lo invalida cuando cambia `meta.graph_version`. Así, una ingesta se ve en la API sin reiniciarla.
 - **Impacto** (`impact.impacted_by`): BFS sobre los **predecesores** hasta la profundidad pedida. Usa la distancia mínima (1 = directo, > 1 = indirecto) y guarda un padre BFS por nodo para reconstruir la ruta. Tolera ciclos y nunca incluye la raíz. **Dependencias** (`dependencies_of`): el mismo recorrido sobre los sucesores.
 - **Subgrafo** (`neighborhood`): vecindad por dirección (`in`, `out`, `both`) y profundidad, recortada a `ISO_GRAPH_MAX_NODES` priorizando los nodos más cercanos.

@@ -6,6 +6,7 @@ import {
   normaNodeId,
   toElements,
   toFullElements,
+  withoutTextual,
   type Highlight,
 } from './toElements'
 
@@ -124,5 +125,32 @@ describe('estilos del grafo', () => {
   it('usa un color de respaldo para tipos desconocidos', () => {
     expect(colorForType('ZZ')).toBe(colorForType(''))
     expect(colorForType('PR')).not.toBe(colorForType('ZZ'))
+  })
+})
+
+describe('referencias textuales en el grafo', () => {
+  const elements = toFullElements(fullGraph)
+  const edge = (id: string) => elements.find((e) => e.group === 'edges' && e.data.id === id)!
+
+  it('marca las aristas que vienen de una mención en el cuerpo', () => {
+    expect(edge('A/PR-SGG-101->A/ES-SGC-001').classes).toContain('origin-textual')
+    expect(edge('A/MC-SGG-435->A/ES-SGC-001').classes).not.toContain('origin-')
+    expect(edge('A/PR-SGG-101->A/ES-SGC-001').data.origin).toBe('textual')
+  })
+
+  it('sin textuales quita solo las aristas de menciones', () => {
+    const filtered = withoutTextual(fullGraph)
+    expect(filtered.edges).toHaveLength(fullGraph.edges.length - 1)
+    expect(filtered.edges.every((e) => e.origin !== 'textual')).toBe(true)
+    expect(filtered.nodes).toBe(fullGraph.nodes)
+  })
+
+  it('dibuja punteadas en naranja las textuales', () => {
+    const sheet = graphStylesheet()
+    const block = sheet.find((b) => 'selector' in b && b.selector === 'edge.origin-textual') as
+      | { style: Record<string, unknown> }
+      | undefined
+    expect(block?.style['line-style']).toBe('dotted')
+    expect(block?.style['line-color']).toBe('#ef6c00')
   })
 })

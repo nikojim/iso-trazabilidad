@@ -1,6 +1,7 @@
 import {
   Chip,
   Link,
+  Tooltip,
   Table,
   TableBody,
   TableCell,
@@ -69,7 +70,19 @@ export function ImpactTable({ items, emptyText, label, rootNorma }: Props) {
               </TableCell>
               <TableCell>{item.document_type}</TableCell>
               <TableCell align="right">{item.depth}</TableCell>
-              <TableCell>{item.relation}</TableCell>
+              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                {item.relation}
+                {item.via_textual ? (
+                  <Tooltip title="La ruta pasa por una mención en el cuerpo del texto, no declarada en REFERENCIAS">
+                    <Chip
+                      size="small"
+                      label="vía texto"
+                      variant="outlined"
+                      sx={{ ml: 1, color: '#ef6c00', borderColor: '#ef6c00' }}
+                    />
+                  </Tooltip>
+                ) : null}
+              </TableCell>
               <TableCell>
                 <DependencyPath path={item.path} />
               </TableCell>

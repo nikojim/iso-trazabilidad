@@ -6,10 +6,10 @@ describe('DocumentPage', () => {
   it('separa salientes, citados sin documento y entrantes', async () => {
     renderApp('/documents/MC-SGG-435?norma=A')
 
-    expect(await screen.findByText('Manual de los Sistemas de Gestión')).toBeInTheDocument()
-    const outgoing = await screen.findByRole('region', { name: 'Documentos que cita' })
+    expect(await screen.findByRole('heading', { name: 'MC-SGG-435' })).toBeInTheDocument()
+    const outgoing = await screen.findByRole('region', { name: 'Cita en REFERENCIAS' })
     const unresolved = screen.getByRole('region', { name: 'Citados sin documento' })
-    const incoming = screen.getByRole('region', { name: 'Documentos que lo citan' })
+    const incoming = screen.getByRole('region', { name: 'Lo citan en REFERENCIAS' })
 
     expect(within(outgoing).getByRole('link', { name: 'ES-SGC-001' })).toHaveAttribute(
       'href',
@@ -27,7 +27,7 @@ describe('DocumentPage', () => {
   it('marca las referencias a otra norma y enlaza con su norma', async () => {
     renderApp('/documents/MC-SGG-435?norma=A')
 
-    const outgoing = await screen.findByRole('region', { name: 'Documentos que cita' })
+    const outgoing = await screen.findByRole('region', { name: 'Cita en REFERENCIAS' })
     expect(within(outgoing).getByRole('link', { name: 'LC-SGC-500' })).toHaveAttribute(
       'href',
       '/documents/LC-SGC-500?norma=B',
@@ -49,11 +49,49 @@ describe('DocumentPage', () => {
     const user = userEvent.setup()
     renderApp('/documents/MC-SGG-435?norma=A')
 
-    await user.click(await screen.findByRole('button', { name: 'Evidencia de PR-SGG-101' }))
+    const incoming = await screen.findByRole('region', { name: 'Lo citan en REFERENCIAS' })
+    await user.click(within(incoming).getByRole('button', { name: 'Evidencia de PR-SGG-101' }))
 
     expect(screen.getByText('pág. 3')).toBeInTheDocument()
     expect(screen.getByText('pág. 4')).toBeInTheDocument()
     expect(screen.getByText(/Citado como: “Manual SG”/)).toBeInTheDocument()
+  })
+
+  it('separa las referencias textuales en recuadros propios', async () => {
+    const user = userEvent.setup()
+    renderApp('/documents/MC-SGG-435?norma=A')
+
+    const section = await screen.findByRole('region', { name: 'Cita en REFERENCIAS' })
+    const textual = screen.getByRole('region', { name: 'Menciona en el texto' })
+    const mentionedBy = screen.getByRole('region', { name: 'Lo mencionan en el texto' })
+
+    // PR-SGG-101 se menciona en el cuerpo, no en REFERENCIAS.
+    expect(within(textual).getByRole('link', { name: 'PR-SGG-101' })).toBeInTheDocument()
+    expect(within(section).queryByRole('link', { name: 'PR-SGG-101' })).not.toBeInTheDocument()
+    expect(textual).toHaveAttribute('data-variant', 'textual')
+    expect(within(textual).getByText('confianza alta')).toBeInTheDocument()
+    expect(within(textual).getByText('no declarada en REFERENCIAS')).toBeInTheDocument()
+    expect(within(mentionedBy).getByRole('link', { name: 'MC-SGG-435' })).toBeInTheDocument()
+
+    // La mención de baja confianza queda aparte, plegada.
+    expect(within(textual).queryByRole('link', { name: 'PO-SGS-400' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /posibles menciones/ }))
+    const possible = screen.getByRole('region', { name: 'Posibles menciones' })
+    expect(within(possible).getByRole('link', { name: 'PO-SGS-400' })).toBeInTheDocument()
+
+    // Evidencia con página aproximada, sección, forma y disparador.
+    await user.click(within(textual).getByRole('button', { name: 'Evidencia de PR-SGG-101' }))
+    expect(within(textual).getByText('pág. 10 (aprox.)')).toBeInTheDocument()
+    expect(
+      within(textual).getByText(
+        (_, element) =>
+          element?.tagName === 'LI' &&
+          Boolean(element.textContent?.startsWith('pág. 10 (aprox.) · 6 DESCRIPCIÓN · por nombre · «modificar» → §5.2')),
+      ),
+    ).toBeInTheDocument()
+
+    const externals = screen.getByRole('region', { name: 'Normas externas citadas' })
+    expect(within(externals).getByText('ISO 9001:2015 §7.5.3')).toBeInTheDocument()
   })
 
   it('pide elegir la norma si el código es documento en varias', async () => {
@@ -64,7 +102,7 @@ describe('DocumentPage', () => {
     await user.click(screen.getByRole('button', { name: 'B' }))
 
     expect(screen.getByTestId('location')).toHaveTextContent('/documents/MC-SGG-435?norma=B')
-    expect(await screen.findByRole('region', { name: 'Documentos que cita' })).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: 'Cita en REFERENCIAS' })).toBeInTheDocument()
   })
 
   it('distingue un código citado sin documento', async () => {

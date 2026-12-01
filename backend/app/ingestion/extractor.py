@@ -196,6 +196,7 @@ def collect_references(
                     table_index=block.table_index,
                     row_index=block.row_index,
                     cell_index=block.cell_index,
+                    page_estimated=block.page_estimated,
                 )
             )
         issues.extend(_candidate_issues(block))
