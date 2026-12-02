@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.config import PROJECT_ROOT, Settings, absolute_sqlite_url, get_settings
+from app.config import ENV_FILE, PROJECT_ROOT, Settings, absolute_sqlite_url, get_settings
 
 
 def test_defaults_keep_api_on_localhost() -> None:
@@ -47,7 +47,37 @@ def test_paths_do_not_depend_on_working_directory(
 
 
 def test_env_file_is_read_from_the_repository() -> None:
-    assert Settings.model_config["env_file"] == PROJECT_ROOT / ".env"
+    # Las pruebas desactivan el .env local (conftest); la constante es la que usa la app.
+    assert ENV_FILE == PROJECT_ROOT / ".env"
+
+
+def test_internal_urls_are_derived_from_host_and_port() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.api_url == "http://127.0.0.1:8000"
+    assert settings.mcp_url == "http://127.0.0.1:8765/mcp"
+    assert settings.web_url == "http://localhost:5173"
+
+
+def test_internal_urls_follow_ports_and_explicit_values_win(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ISO_API_PORT", "9000")
+    monkeypatch.setenv("ISO_MCP_HOST", "0.0.0.0")  # escucha en todas: el cliente usa loopback
+    monkeypatch.setenv("ISO_MCP_PORT", "9100")
+    derived = Settings(_env_file=None)
+    assert (derived.api_url, derived.mcp_url) == (
+        "http://127.0.0.1:9000",
+        "http://127.0.0.1:9100/mcp",
+    )
+
+    monkeypatch.setenv("ISO_API_URL", "https://iso.intra/api-base/")
+    monkeypatch.setenv("ISO_MCP_URL", "https://iso.intra/mcp")
+    monkeypatch.setenv("ISO_WEB_URL", "https://iso.intra")
+    explicit = Settings(_env_file=None)
+    assert explicit.api_url == "https://iso.intra/api-base"
+    assert explicit.mcp_url == "https://iso.intra/mcp"
+    assert explicit.web_url == "https://iso.intra"
 
 
 def test_absolute_paths_are_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

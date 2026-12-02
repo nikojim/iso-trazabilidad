@@ -43,12 +43,13 @@ def prune_logs(
     max_age_days: int,
     exclude: Path | None = None,
     now: datetime | None = None,
+    pattern: str = LOG_PATTERN,
 ) -> list[Path]:
     """Borra los logs de ingesta más viejos: deja los ``keep`` más recientes y ninguno de más
     de ``max_age_days`` días (0 = sin límite). Nunca borra ``exclude`` (la corrida en curso)."""
     if not log_dir.is_dir() or (keep == 0 and max_age_days == 0):
         return []
-    logs = [path for path in log_dir.glob(LOG_PATTERN) if path.is_file() and path != exclude]
+    logs = [path for path in log_dir.glob(pattern) if path.is_file() and path != exclude]
     logs.sort(key=lambda path: path.stat().st_mtime, reverse=True)
     retained = keep - 1 if exclude is not None else keep  # la corrida en curso también cuenta
     doomed = logs[max(retained, 0) :] if keep else []

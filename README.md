@@ -203,6 +203,7 @@ iso-trazabilidad/
       schemas/      # esquemas Pydantic
       services/     # escaneo, sincronización, catálogo, escaneo textual, grafo, impacto, validación
       cli.py        # CLI iso-trace
+      mcp_server.py # servidor MCP (tools de solo lectura para chatbots)
       config.py     # configuración por entorno
     migrations/     # Alembic
     tests/          # unit, integration, e2e, real
@@ -249,8 +250,15 @@ Variables de entorno (archivo `.env` en la raíz del repositorio). `.env` y las 
 | `ISO_LOG_LEVEL` | `INFO` | Nivel mínimo del log de ingesta |
 | `ISO_LOG_KEEP` | `200` | Logs de ingesta a conservar; al terminar cada corrida se borran los más viejos (0 = sin límite) |
 | `ISO_LOG_MAX_AGE_DAYS` | `0` | Antigüedad máxima de los logs en días (0 = sin límite) |
-| `ISO_API_HOST` | `127.0.0.1` | Interfaz donde escucha la API |
+| `ISO_API_HOST` / `ISO_API_PORT` | `127.0.0.1` / `8000` | Dónde escucha la API (`iso-trace api serve`) |
+| `ISO_API_URL` | `http://127.0.0.1:8000` | URL con que los clientes llegan a la API; la usa el proxy de Vite (lee el `.env` de la raíz). Vacía: se deriva de host y puerto |
+| `ISO_WEB_URL` | `http://localhost:5173` | URL de la interfaz web. Vacía: el primer origen de `ISO_CORS_ORIGINS` |
 | `ISO_CORS_ORIGINS` | `http://localhost:5173` | Orígenes permitidos para el frontend |
+| `ISO_MCP_HOST` / `ISO_MCP_PORT` | `127.0.0.1` / `8765` | Dónde escucha `iso-trace mcp serve` en HTTP |
+| `ISO_MCP_URL` | `http://127.0.0.1:8765/mcp` | URL con que el chatbot (y `iso-trace mcp check --remote`) llega al servidor MCP. Vacía: se deriva de host y puerto |
+| `ISO_MCP_TOKEN` | — | Token Bearer exigido por el servidor MCP en HTTP |
+| `ISO_MCP_MAX_ITEMS` | `50` | Máximo de documentos por respuesta de una tool (el resumen cuenta todos) |
+| `ISO_MCP_INCLUDE_EXCERPTS` | `true` | Incluir extractos de evidencia en las respuestas MCP |
 | `ISO_CATALOG_DIR` | `data/catalog` | Catálogo por norma (un CSV editable por norma) y `exclusiones.txt` |
 | `ISO_MASTER_LISTS` | — | Listas maestras a validar al final de cada ingesta: `norma=CÓDIGO`, separadas por `;` (por ejemplo `SGSA ISO 20000=LC-SGSA-915`) |
 | `ISO_EXTRACTION_CONFIG` | — | TOML opcional: alias de encabezados, terminadores y subgrupos (`[referencias]`) y búsqueda textual (`[textual]`) |
@@ -319,6 +327,11 @@ iso-trace referencias-textuales --norma "ISO 9001" --min-confidence media --outp
 iso-trace validar-lista-maestra --code LC-SGSA-915
 iso-trace validar-lista-maestra --file "data/documents/SGSA ISO 20000/LC-SGSA-915-02 Listado.pdf" --format csv -o lista.csv
 
+# Servidor MCP para chatbots (ver "Servidor MCP"): HTTP con token, stdio y prueba de humo
+iso-trace mcp serve
+iso-trace mcp serve --transport stdio
+iso-trace mcp check
+
 # Exportar el grafo completo a un solo archivo
 iso-trace graph export --format graphml --output data/export/grafo.graphml
 
@@ -372,6 +385,111 @@ Los listados se paginan con `page` y `page_size`. Los errores siguen el formato 
 Referencias, impacto, dependencias, sus CSV y el subgrafo aceptan `origins=section` u `origins=textual` (por defecto, los dos) y `min_confidence=alta|media|baja` para las textuales. Por defecto, el impacto y el grafo usan confianza media o alta, y las referencias de un documento devuelven también las de confianza baja.
 
 Las rutas por documento aceptan `norma=`; es obligatorio si el código es documento en más de una norma (409 `norma_required`). Referencia completa: [docs/api.md](docs/api.md).
+
+---
+
+## Servidor MCP (tools para chatbots)
+
+ISO Trace publica un servidor [MCP](https://modelcontextprotocol.io) de **solo lectura** para que un chatbot (por ejemplo, el del proyecto con RAG) consulte las relaciones entre documentos. El RAG responde sobre el **contenido**; estas tools, sobre las **relaciones**: qué cita un documento, quién lo cita y qué podría requerir revisión si cambia, también entre normas.
+
+### Tools
+
+| Tool | Para qué | Parámetros principales |
+|---|---|---|
+| `get_document_citations` | Documentos que **cita** el documento (salientes), en todas las normas | `code` y/o `name`, `norma`, `origins` (`referencias`, `texto`), `min_confidence`, `cross_norma_only`, `include_excerpts`, `max_items` |
+| `get_document_citers` | Documentos que **lo citan** (entrantes): posibles documentos a revisar si cambia | Los mismos |
+| `get_citation_impact` | Impacto **por citas** de modificarlo: quienes lo citan, directa o indirectamente, con la ruta de citas | `code` y/o `name`, `norma`, `depth` (1-10), `origins`, `min_confidence`, `cross_norma_only` |
+
+> El impacto **por tema** («si toco el acceso al firewall, ¿qué documentos modifico?») no está en este servidor: lo va a responder el MCP del componente de grafo de conocimiento (ver [Ideas y próximos pasos](#ideas-y-próximos-pasos)). `get_citation_impact` solo recorre las citas entre documentos.
+| `get_iso_trace_status` | Frescura de los datos: última ingesta, versión del grafo, totales por norma | — |
+
+- **Documento por código, por nombre o por ambos.** El nombre se compara con el título y con el nombre y los alias del catálogo: exacto, luego parcial, luego aproximado. Si el código está en varias normas, el nombre o `norma` desempatan.
+- **Sin errores ante la ambigüedad:** la respuesta trae `status` = `found`, `ambiguous` (con `candidates`, para que el chatbot pregunte cuál) o `not_found` (con sugerencias).
+- **Identificador común `norma/código`** (por ejemplo `SGSI ISO 27001/PR-SGS-410`): el mismo del grafo, de la web y del futuro componente de impacto por tema.
+- **Cada relación** indica norma, `cross_norma`, `origin` (`referencias` = sección REFERENCIAS; `texto` = mención en el cuerpo), `confidence`, `declared_in_section`, `pages` (con «(aprox.)» en Word) y un extracto de hasta 200 caracteres.
+- **Contrato versionado:** `schema_version` (hoy `1.0`) y salida estructurada (JSON con esquema) más el mismo JSON como texto.
+
+Ejemplo (`get_document_citers` con `code="MC-SGG-435"`, `norma="Calidad"`, abreviado):
+
+```json
+{
+  "schema_version": "1.0",
+  "status": "found",
+  "message": "Calidad/MC-SGG-435: 2 documento(s) lo citan (1 de otra norma); 2 relación(es) contando REFERENCIAS y texto por separado",
+  "direction": "lo citan",
+  "document": {"id": "Calidad/MC-SGG-435", "code": "MC-SGG-435", "norma": "Calidad", "title": "Manual de los Sistemas de Gestión", "resolved": true},
+  "relations": [
+    {"id": "Calidad/PR-SGG-101", "norma": "Calidad", "cross_norma": false, "origin": "referencias", "pages": []},
+    {"id": "Servicios/PO-SGS-615", "norma": "Servicios", "cross_norma": true, "origin": "referencias", "pages": ["1"]}
+  ],
+  "summary": {"total": 2, "cross_norma": 1, "by_norma": {"Calidad": 1, "Servicios": 1}, "by_origin": {"referencias": 2}},
+  "notice": "Relaciones extraídas de los documentos… posible documento a revisar…"
+}
+```
+
+### Levantar el servidor
+
+```powershell
+# HTTP (para el chatbot): http://127.0.0.1:8765/mcp, exige token
+$env:ISO_MCP_TOKEN = "un-token-largo-y-aleatorio"
+uv run iso-trace mcp serve
+
+# Otra interfaz o puerto (detrás de un proxy con TLS si sale del equipo)
+uv run iso-trace mcp serve --host 0.0.0.0 --port 8765
+
+# stdio (Claude Desktop, Claude Code o MCP Inspector lanzan el proceso)
+uv run iso-trace mcp serve --transport stdio
+
+# Prueba de humo: llama a las 4 tools contra la base, en el mismo proceso
+uv run iso-trace mcp check
+uv run iso-trace mcp check --code MC-SGG-435 --norma "SGSI ISO 27001"
+
+# Comunicación real por HTTP: ISO_MCP_URL con ISO_MCP_TOKEN, con el servidor ya levantado
+uv run iso-trace mcp check --remote
+```
+
+- **HTTP exige `ISO_MCP_TOKEN`:** el cliente envía `Authorization: Bearer <token>`; sin token o con otro responde 401. Solo para pruebas locales: `--insecure-local`, sin token y escuchando en 127.0.0.1.
+- **Datos en vivo:** cada llamada abre una sesión de solo lectura sobre `iso.db`, así que una ingesta nueva se ve sin reiniciar el servidor. No necesita la API REST (`api serve`).
+- **Auditoría:** cada llamada deja una línea en `ISO_LOG_DIR/mcp-AAAAMMDD.log` con la tool, los parámetros, el estado, la cantidad de resultados y la duración, nunca los extractos. Se depuran con `ISO_LOG_MAX_AGE_DAYS`.
+- **Confidencialidad:** títulos y extractos llegan al proveedor del modelo del chatbot. Si no está permitido, `ISO_MCP_INCLUDE_EXCERPTS=false`.
+
+### Probar las tools antes de integrar el chatbot
+
+1. **`uv run iso-trace mcp check`**: las 4 tools deben responder `ok`. Con el servidor levantado, **`uv run iso-trace mcp check --remote`** hace lo mismo por HTTP, con la URL y el token del `.env`. Así prueba la misma comunicación que va a usar el chatbot: si el token no coincide informa «rechazó el token (401)», y si el servidor no responde, que no está corriendo.
+2. **MCP Inspector con interfaz gráfica** (requiere Node.js):
+
+   ```powershell
+   npx @modelcontextprotocol/inspector
+   ```
+
+   En el navegador que se abre:
+   - **stdio:** *Transport Type* `STDIO`, *Command* `uv`, *Arguments* `run iso-trace mcp serve --transport stdio`. Desde otra carpeta, agregar `--directory <ruta del repo>` antes de `iso-trace`.
+   - **HTTP:** con `uv run iso-trace mcp serve` corriendo, *Transport Type* `Streamable HTTP`, URL `http://127.0.0.1:8765/mcp` y en *Authentication* el header `Authorization` con `Bearer <token>`.
+
+   Después, *Tools → List Tools*, elegir una tool, completar los parámetros y *Run Tool*.
+3. **MCP Inspector en modo CLI** (sirve para scripts). Los argumentos del servidor van después de `--`. Las variables de entorno se pasan con `-e`, porque el Inspector **no** hereda las de la terminal; sin `-e` usa el `.env` del repositorio.
+
+   ```powershell
+   npx @modelcontextprotocol/inspector --cli --method tools/list -- uv run iso-trace mcp serve --transport stdio
+   npx @modelcontextprotocol/inspector --cli -e ISO_DATABASE_URL=sqlite:///data/demo/iso.db `
+     --method tools/call --tool-name get_document_citers --tool-arg code=MC-SGG-435 --tool-arg norma=Calidad `
+     -- uv run iso-trace mcp serve --transport stdio
+   ```
+
+4. **Con un asistente real**, para probar que el modelo elige bien la tool:
+   - Claude Code: `claude mcp add --transport http iso-trace http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"`.
+   - Claude Desktop: en `claude_desktop_config.json`:
+
+     ```json
+     {"mcpServers": {"iso-trace": {"command": "uv", "args": ["run", "--directory", "C:\\ruta\\iso-trazabilidad", "iso-trace", "mcp", "serve", "--transport", "stdio"]}}}
+     ```
+
+### Integrarlo al chatbot (otro proyecto)
+
+1. **Registrar el servidor** en el cliente MCP del chatbot: URL `http://<host>:8765/mcp` y header `Authorization: Bearer <ISO_MCP_TOKEN>`. Si el chatbot corre en otro equipo, publicar el puerto detrás de un proxy con TLS.
+2. **Metadatos del RAG:** al indexar, guardar en cada fragmento el código y la norma (`norma/código`). El nombre del archivo (`CODE-VV Título.ext`), la primera carpeta y `data/catalog/<norma>.csv` los dan. Así el modelo pasa a la tool el código exacto de lo que recuperó.
+3. **Prompt de sistema sugerido:** «Para el contenido de un documento usá la búsqueda documental. Para saber qué cita un documento, quién lo cita o qué revisar si cambia (también entre normas), usá las tools de ISO Trace. Si la respuesta es `ambiguous`, preguntá al usuario cuál de los candidatos quiso decir. El impacto son posibles documentos a revisar, no una certeza.» El servidor también envía estas instrucciones al conectarse.
+4. **Mismos documentos:** el RAG y `iso-trace ingest` deben leer la misma carpeta, y hay que correr la ingesta cuando cambien los documentos.
 
 ---
 
@@ -622,6 +740,167 @@ En la interfaz, revisar:
 Remove-Item -Recurse -Force data/demo
 Remove-Item Env:ISO_DATABASE_URL, Env:ISO_DOCUMENTS_DIR, Env:ISO_LOG_DIR, Env:ISO_CATALOG_DIR
 ```
+
+---
+
+## Ideas y próximos pasos
+
+Pendientes acordados que todavía no están implementados. Ninguno cambia el comportamiento actual.
+
+### Arquitectura de la solución completa
+
+| # | Componente | Estado |
+|---|---|---|
+| 1 | Chatbot + RAG (otro proyecto) | Desarrollado; falta integrarlo por MCP |
+| 2 | ISO Trace (este repositorio): trazabilidad documental | Desarrollado |
+| 3 | Servidor MCP de ISO Trace: `get_document_citations`, `get_document_citers`, `get_citation_impact`, `get_iso_trace_status` (HTTP con token; `stdio` para pruebas con MCP Inspector) | Implementado ([Servidor MCP](#servidor-mcp-tools-para-chatbots)); falta conectarlo al chatbot |
+| 4 | Impacto por tema con grafo de conocimiento (Neo4j + entidades de la organización y extraídas por LLM), con su propio MCP: «si toco el acceso al firewall, ¿qué documentos modifico?» | Por desarrollar, en otro proyecto |
+
+Identificador común a todos los componentes: **`norma/código`** (por ejemplo `SGSI ISO 27001/PR-SGS-410`). Lo usan los metadatos del RAG, las respuestas del MCP y los nodos de Neo4j.
+
+### 1. Puente ISO Trace → Neo4j (capa documental del grafo de conocimiento)
+
+**Objetivo.** Que el grafo de conocimiento del componente 4 arranque con los documentos y las citas que ISO Trace ya calcula, y que las entidades extraídas por el LLM se enganchen a esos **mismos** nodos. Sin este puente, el componente 4 tendría que volver a identificar documentos y citas, y con el tiempo no coincidiría con ISO Trace: códigos distintos, citas faltantes, normas mal asignadas.
+
+**Reglas.**
+- SQLite (ISO Trace) es la **fuente de verdad** de documentos y citas. Neo4j recibe una **copia derivada** que se refresca después de cada ingesta.
+- El componente 4 es dueño **solo** de su capa (entidades y relaciones con documentos). El import de ISO Trace nunca la toca.
+- Este repositorio **no** depende de Neo4j: solo genera archivos (CSV + Cypher). Se respeta la regla de CLAUDE.md que excluye Neo4j del MVP.
+
+**Comando propuesto.**
+
+```bash
+iso-trace graph export --format neo4j --output data/export/neo4j
+```
+
+**Archivos generados.**
+
+| Archivo | Contenido | Columnas |
+|---|---|---|
+| `documentos.csv` | Nodos `:Documento` activos | `id` (`norma/código`), `code`, `norma`, `title`, `document_type`, `system_code`, `version`, `file_format`, `extraction_status`, `active` |
+| `codigos_citados.csv` | Nodos `:CodigoCitado`: citados sin documento o ambiguos | `code`, `title_hint`, `candidate_normas` |
+| `normas.csv` | Nodos `:Norma` | `name` |
+| `pertenece.csv` | `(:Documento)-[:PERTENECE_A]->(:Norma)` | `document_id`, `norma` |
+| `citas.csv` | `(:Documento)-[:CITA]->(:Documento \| :CodigoCitado)` | `source_id`, `target_id` (o `target_code`), `origin` (`section`/`textual`/`both`), `confidence`, `group`, `occurrences`, `cross_norma`, `pages` |
+| `normas_externas.csv` | `(:Documento)-[:CITA_NORMA_EXTERNA]->(:NormaExterna)` | `document_id`, `standard`, `year`, `clause`, `page` |
+| `manifest.json` | Metadatos del export | `graph_version`, fecha, totales por tipo |
+| `import.cypher` | Script de carga idempotente | Ver abajo |
+
+**Modelo en Neo4j.**
+
+```text
+(:Norma {name})
+(:Documento {id, code, norma, title, document_type, ...})-[:PERTENECE_A]->(:Norma)
+(:Documento)-[:CITA {origin, confidence, group, occurrences, cross_norma, pages, export_version}]->(:Documento)
+(:Documento)-[:CITA {...}]->(:CodigoCitado {code})
+(:Documento)-[:CITA_NORMA_EXTERNA {clause, year, page}]->(:NormaExterna {standard})
+
+-- Capa del componente 4 (no la escribe ISO Trace):
+(:Entidad {nombre, tipo, origen: "organizacion" | "llm"})
+(:Documento)-[:TRATA_SOBRE {confianza, pagina, extracto, modelo}]->(:Entidad)
+(:Entidad)-[:RELACIONADA_CON]->(:Entidad)
+```
+
+**Carga idempotente (`import.cypher`, esquema).**
+
+```cypher
+CREATE CONSTRAINT documento_id IF NOT EXISTS FOR (d:Documento) REQUIRE d.id IS UNIQUE;
+CREATE CONSTRAINT norma_name IF NOT EXISTS FOR (n:Norma) REQUIRE n.name IS UNIQUE;
+CREATE CONSTRAINT codigo_citado IF NOT EXISTS FOR (c:CodigoCitado) REQUIRE c.code IS UNIQUE;
+
+:param version => <graph_version del manifest>
+
+LOAD CSV WITH HEADERS FROM 'file:///documentos.csv' AS row
+MERGE (d:Documento {id: row.id})
+SET d += row {.code, .norma, .title, .document_type, .system_code, .version, .file_format,
+              .extraction_status}, d.active = true, d.export_version = $version;
+
+LOAD CSV WITH HEADERS FROM 'file:///citas.csv' AS row
+MATCH (s:Documento {id: row.source_id})
+MATCH (t {id: row.target_id})
+MERGE (s)-[r:CITA]->(t)
+SET r += row {.origin, .confidence, .group, .cross_norma, .pages},
+    r.occurrences = toInteger(row.occurrences), r.export_version = $version;
+
+// Lo que ya no existe en ISO Trace: citas borradas y documentos dados de baja.
+MATCH ()-[r:CITA]->() WHERE r.export_version < $version DELETE r;
+MATCH (d:Documento) WHERE d.export_version < $version SET d.active = false;
+```
+
+Un documento dado de baja queda `active = false` y **no se borra**, para no romper las relaciones `TRATA_SOBRE` que el componente 4 haya creado sobre él.
+
+**Consultas que habilita** (el caso del firewall).
+
+```cypher
+// 1. Documentos que tratan el tema y quién los cita (hasta 2 saltos), con la norma de cada uno.
+MATCH (e:Entidad) WHERE toLower(e.nombre) CONTAINS 'firewall'
+MATCH (d:Documento {active: true})-[t:TRATA_SOBRE]->(e)
+OPTIONAL MATCH p = (c:Documento {active: true})-[:CITA*1..2]->(d)
+RETURN d.id AS trata_el_tema, t.pagina AS pagina,
+       collect(DISTINCT c.id) AS lo_citan
+ORDER BY d.norma, d.id;
+
+// 2. Solo los impactos que cruzan de norma.
+MATCH (e:Entidad {nombre: 'Acceso al firewall'})<-[:TRATA_SOBRE]-(d:Documento)
+MATCH (c:Documento)-[r:CITA]->(d) WHERE c.norma <> d.norma
+RETURN c.id, d.id, r.origin;
+```
+
+**Flujo operativo.**
+1. `iso-trace ingest`: actualiza SQLite, el catálogo y las referencias textuales.
+2. `iso-trace graph export --format neo4j`: escribe los CSV y `manifest.json` con el `graph_version`.
+3. Copiar los archivos a la carpeta `import/` de Neo4j y ejecutar `cypher-shell -f import.cypher`, o hacer que el componente 4 los lea.
+4. El componente 4 corre su extracción con el LLM (solo sobre documentos nuevos o modificados: puede usar `sha256` o `graph_version`) y crea o actualiza las relaciones `TRATA_SOBRE`.
+
+Se puede automatizar con el Programador de tareas de Windows después de cada ingesta.
+
+**Decisiones a tomar cuando arranque el componente 4.**
+- ¿Se exportan las menciones textuales de confianza baja? Propuesta: no, igual que en el grafo de ISO Trace (`min_confidence = media`).
+- ¿Los `:CodigoCitado` sin documento se cargan o se omiten? Propuesta: cargarlos, porque un tema puede apuntar a un documento que todavía no se incorporó.
+- ¿Transferencia por archivos, o el componente 4 consulta el MCP o la API de ISO Trace? Propuesta: archivos para la carga completa; MCP para consultas puntuales del chatbot.
+- Alternativa sin código nuevo: `iso-trace graph export --format graphml` + `apoc.import.graphml`. Requiere el plugin APOC y no trae restricciones ni borrado por versión.
+
+**Pruebas previstas** (sin necesitar Neo4j en este repositorio):
+- los CSV tienen las columnas y totales esperados (iguales a `iso-trace graph list`);
+- los `id` coinciden con los del MCP;
+- `import.cypher` es válido;
+- en el componente 4, una prueba de integración con un contenedor de Neo4j.
+
+### 2. Enlaces a la web en las respuestas del MCP
+
+Agregar a cada documento de las respuestas del MCP un campo `url` hacia su página de ISO Trace (`/documents/{código}?norma=`, `/impact`, `/modify`, `/graph`), configurado con `ISO_WEB_BASE_URL`; si está vacío, no se incluye.
+
+- **Beneficio:** el usuario del chatbot verifica la evidencia con un clic, y el LLM no inventa enlaces.
+- **Requisito:** la web tiene que estar publicada (build del frontend + API detrás de un proxy, idealmente con autenticación) y ser accesible para los usuarios del chatbot.
+
+### 3. Catálogo como recurso MCP
+
+Publicar `isotrace://catalog/{norma}` (códigos, nombres y alias) como *resource* MCP, para que el chatbot o el componente 4 consulten la lista de documentos sin llamar tools.
+
+### 4. Conexión SQLite de solo lectura para el MCP
+
+Abrir la base con `mode=ro` en el proceso del MCP, como defensa adicional a las sesiones que hoy hacen `rollback`.
+
+### 5. Set de evaluación del chatbot
+
+Entre 20 y 30 preguntas reales («¿quién cita a…?», «¿qué cita…?», «si cambio…», «si toco el firewall…») con la tool y el resultado esperados, para medir si el LLM elige bien entre el RAG, ISO Trace y el impacto por tema, y detectar regresiones.
+
+### 6. Contrato del MCP del componente 4
+
+Definirlo desde ya con el mismo formato de documento que el MCP de ISO Trace:
+
+```text
+impact_by_topic(description: str, normas?: list[str], depth?: int)
+  -> {schema_version, entities: [{nombre, tipo, origen}],
+      documents: [{id: "norma/código", reason, evidence: {pagina, extracto}, via: "tema" | "cita"}]}
+```
+
+### Pendientes de las referencias textuales
+
+- **Panel para aceptar o descartar menciones:** marcar falsos positivos en la web y que la decisión persista entre ingestas.
+- **Página exacta en Word:** convertir DOCX a PDF (LibreOffice sin interfaz) para obtener la página real en lugar de la estimada.
+- **Búsqueda de texto completo** (SQLite FTS5) sobre el cuerpo de todos los documentos.
+- **Excluir secciones del escaneo textual:** por ejemplo HISTORIAL o CONTROL DE CAMBIOS, donde «Se cambia referencia de X por Y» genera menciones que pueden ser ruido. Configurable en `[textual]`.
 
 ---
 

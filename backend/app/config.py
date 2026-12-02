@@ -41,10 +41,20 @@ def absolute_sqlite_url(url: str) -> str:
     return f"{prefix}{(PROJECT_ROOT / database).as_posix()}{query}"
 
 
+ENV_FILE = PROJECT_ROOT / ".env"
+# Direcciones de escucha que no sirven como URL para un cliente: se usa la de loopback.
+_ANY_ADDRESS = {"0.0.0.0", "::", ""}
+
+
+def _client_url(host: str, port: int, path: str = "") -> str:
+    host = "127.0.0.1" if host in _ANY_ADDRESS else host
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"  # IPv6
+    return f"http://{host}:{port}{path}"
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_prefix="ISO_", env_file=PROJECT_ROOT / ".env", extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_prefix="ISO_", env_file=ENV_FILE, extra="ignore")
 
     database_url: str = "sqlite:///data/iso.db"
     documents_dir: Path = Path("data/documents")
@@ -55,8 +65,13 @@ class Settings(BaseSettings):
     # Tope del grafo completo (vista de resaltado): por encima se pide usar la vecindad.
     graph_full_max_nodes: int = Field(default=3000, ge=1)
 
+    # Comunicación interna. Host y puerto son dónde escucha cada servidor; las URL son cómo lo
+    # alcanzan los clientes (proxy de Vite, chatbot). Sin URL explícita se derivan de host y
+    # puerto; con URL explícita (p. ej. detrás de un proxy) se usa tal cual.
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+    api_url: str | None = None
+    web_url: str | None = None  # por defecto, el primer origen de ISO_CORS_ORIGINS
     cors_origins: str = "http://localhost:5173"
 
     # Un archivo de log por corrida de ingesta; None desactiva el archivo.
@@ -71,6 +86,15 @@ class Settings(BaseSettings):
     # Listas maestras a validar al final de cada ingesta: "norma=CÓDIGO", separadas por ";".
     master_lists: str = ""
 
+    # Servidor MCP (tools para chatbots). HTTP exige token salvo --insecure-local en localhost.
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8765
+    mcp_url: str | None = None  # por defecto http://{mcp_host}:{mcp_port}/mcp
+    mcp_token: str | None = None
+    mcp_max_items: int = Field(default=50, ge=1, le=500)
+    # False si los extractos de los documentos no pueden salir hacia el proveedor del LLM.
+    mcp_include_excerpts: bool = True
+
     extraction_config: Path | None = None
     real_samples_dir: Path | None = None
     golden_set: Path | None = None
@@ -82,6 +106,14 @@ class Settings(BaseSettings):
             value = getattr(self, name)
             if value is not None:
                 setattr(self, name, PROJECT_ROOT / value)  # una ruta absoluta queda igual
+        return self
+
+    @model_validator(mode="after")
+    def _derive_urls(self) -> Self:
+        self.api_url = (self.api_url or _client_url(self.api_host, self.api_port)).rstrip("/")
+        self.mcp_url = self.mcp_url or _client_url(self.mcp_host, self.mcp_port, "/mcp")
+        if not self.web_url:
+            self.web_url = self.cors_origin_list[0] if self.cors_origin_list else None
         return self
 
     @property

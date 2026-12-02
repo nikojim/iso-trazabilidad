@@ -16,10 +16,15 @@ from app.models import Document, ExtractionStatus, FileFormat
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
-    """Cada test arranca sin variables ISO_* heredadas y con cachés limpias; los logs de
-    ingesta van a la carpeta temporal del test, nunca a data/logs del repositorio."""
+    """Cada test arranca sin variables ISO_* heredadas, sin leer el .env del desarrollador y con
+    cachés limpias; los logs de ingesta van a la carpeta temporal del test, nunca a data/logs del
+    repositorio."""
     import os
 
+    from app.config import Settings
+
+    # El .env local (token del MCP, puertos, rutas) no debe cambiar el resultado de las pruebas.
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
     for name in list(os.environ):
         if name.startswith("ISO_") and name not in {"ISO_REAL_SAMPLES_DIR", "ISO_GOLDEN_SET"}:
             monkeypatch.delenv(name)

@@ -60,6 +60,11 @@ golden_app = typer.Typer(
     help="Set de referencia anotado a mano: precisión y recall.", no_args_is_help=True
 )
 app.add_typer(golden_app, name="golden")
+mcp_app = typer.Typer(
+    help="Servidor MCP: tools de solo lectura para chatbots (referencias e impacto).",
+    no_args_is_help=True,
+)
+app.add_typer(mcp_app, name="mcp")
 
 
 @app.callback()
@@ -845,7 +850,197 @@ def api_serve(
 
     _migrated_engine()
     settings = get_settings()
+    typer.echo(f"API en {settings.api_url}/api (documentación: {settings.api_url}/docs)", err=True)
     uvicorn.run("app.api.main:app", host=settings.api_host, port=settings.api_port, reload=reload)
+
+
+@mcp_app.command("serve")
+def mcp_serve(
+    transport: Annotated[
+        str, typer.Option("--transport", help="http (por defecto, para el chatbot) o stdio")
+    ] = "http",
+    host: Annotated[str | None, typer.Option("--host", help="Por defecto ISO_MCP_HOST")] = None,
+    port: Annotated[int | None, typer.Option("--port", help="Por defecto ISO_MCP_PORT")] = None,
+    insecure_local: Annotated[
+        bool,
+        typer.Option(
+            "--insecure-local", help="HTTP sin token, solo escuchando en 127.0.0.1 (pruebas)"
+        ),
+    ] = False,
+) -> None:
+    """Levanta el servidor MCP de ISO Trace (HTTP en /mcp con token, o stdio)."""
+    from app.mcp_server import build_server, http_app
+
+    if transport not in ("http", "stdio"):
+        typer.echo("Error: --transport debe ser http o stdio", err=True)
+        raise typer.Exit(code=2)
+    settings = get_settings()
+    _migrated_engine()
+    server = build_server(settings)
+    if transport == "stdio":
+        # stdout es el canal del protocolo: los mensajes van a stderr.
+        server.run("stdio")
+        return
+    import uvicorn
+
+    bind_host = host or settings.mcp_host
+    bind_port = port or settings.mcp_port
+    try:
+        app_ = http_app(
+            server, token=settings.mcp_token, host=bind_host, insecure_local=insecure_local
+        )
+    except RuntimeError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    auth = "con token" if settings.mcp_token else "SIN token (solo local)"
+    typer.echo(
+        f"Servidor MCP escuchando en {bind_host}:{bind_port} ({auth}); "
+        f"URL para los clientes (ISO_MCP_URL): {settings.mcp_url}",
+        err=True,
+    )
+    uvicorn.run(app_, host=bind_host, port=bind_port, log_level="info", access_log=True)
+
+
+@mcp_app.command("check")
+def mcp_check(
+    code: Annotated[
+        str | None, typer.Option("--code", help="Documento a consultar (por defecto, uno citado)")
+    ] = None,
+    norma: Annotated[str | None, typer.Option("--norma", "-n", help="Norma del documento")] = None,
+    remote: Annotated[
+        bool,
+        typer.Option(
+            "--remote",
+            help="Probar el servidor HTTP en ISO_MCP_URL con ISO_MCP_TOKEN (comunicación real)",
+        ),
+    ] = False,
+) -> None:
+    """Prueba de humo: lista las tools y llama a cada una (en proceso o, con --remote, por HTTP)."""
+    import asyncio
+    from contextlib import AsyncExitStack
+
+    from mcp import Client
+
+    settings = get_settings()
+    _migrated_engine()
+    if code is None:
+        code, norma = _sample_document(norma)
+        if code is None:
+            typer.echo("No hay documentos citados en la base: ejecutar primero 'iso-trace ingest'")
+            raise typer.Exit(code=1)
+
+    async def connect(stack: AsyncExitStack) -> Client:
+        if not remote:
+            from app.mcp_server import build_server
+
+            return await stack.enter_async_context(Client(build_server(settings)))
+        import httpx2
+        from mcp.client.streamable_http import streamable_http_client
+
+        headers = {"Authorization": f"Bearer {settings.mcp_token}"} if settings.mcp_token else {}
+        http = await stack.enter_async_context(httpx2.AsyncClient(headers=headers, timeout=30))
+        # El SDK informa un 401 como un error genérico: se verifica el token antes de conectar.
+        probe = await http.post(
+            settings.mcp_url,
+            json={"jsonrpc": "2.0", "id": 0, "method": "ping"},
+            headers={"Accept": "application/json, text/event-stream"},
+        )
+        if probe.status_code == 401:
+            raise McpUnauthorizedError
+        transport = streamable_http_client(settings.mcp_url, http_client=http)
+        return await stack.enter_async_context(Client(transport))
+
+    async def run() -> int:
+        failures = 0
+        async with AsyncExitStack() as stack:
+            client = await connect(stack)
+            typer.echo(f"Servidor: {settings.mcp_url if remote else 'en proceso'}")
+            tools = (await client.list_tools()).tools
+            typer.echo(f"Tools: {', '.join(t.name for t in tools)}")
+            calls = [
+                ("get_iso_trace_status", {}),
+                ("get_document_citations", {"code": code, "norma": norma}),
+                ("get_document_citers", {"code": code, "norma": norma}),
+                ("get_citation_impact", {"code": code, "norma": norma, "depth": 2}),
+            ]
+            for name, arguments in calls:
+                result = await client.call_tool(name, arguments)
+                data = result.structured_content or {}
+                if result.is_error:
+                    failures += 1
+                    text = result.content[0].text if result.content else ""
+                    typer.echo(f"  ERROR {name}: {text}")
+                    continue
+                summary = data.get("message") or (
+                    f"grafo v{data.get('graph_version')} · {data.get('documents')} documentos · "
+                    f"última ingesta {(data.get('last_run') or {}).get('id')}"
+                )
+                typer.echo(
+                    f"  ok    {name}({json.dumps(arguments, ensure_ascii=False)}): {summary}"
+                )
+        return failures
+
+    try:
+        failures = asyncio.run(run())
+    except Exception as exc:  # solo con --remote: red, token o servidor caído
+        if not remote:
+            raise
+        typer.echo(f"Error: {_remote_error(exc, settings.mcp_url or '')}", err=True)
+        raise typer.Exit(code=1) from exc
+    if failures:
+        raise typer.Exit(code=1)
+
+
+class McpUnauthorizedError(Exception):
+    """El servidor MCP rechazó el token (HTTP 401)."""
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    """La excepción, sus causas y las de los grupos anidados (TaskGroup de anyio)."""
+    found: list[BaseException] = []
+    pending = [exc]
+    while pending and len(found) < 50:
+        current = pending.pop()
+        found.append(current)
+        pending.extend(getattr(current, "exceptions", ()))
+        for linked in (current.__cause__, current.__context__):
+            if linked is not None and linked not in found:
+                pending.append(linked)
+    return found
+
+
+def _remote_error(exc: BaseException, url: str) -> str:
+    """Mensaje claro para las fallas de conexión con el servidor MCP por HTTP."""
+    chain = _exception_chain(exc)
+    text = " ".join(f"{type(e).__name__} {e}" for e in chain)
+    if any(isinstance(e, McpUnauthorizedError) for e in chain) or "401" in text:
+        return f"el servidor MCP en {url} rechazó el token (401): revisar ISO_MCP_TOKEN"
+    if "Connect" in text or "connection" in text.lower() or "refused" in text.lower():
+        return (
+            f"no se pudo conectar con el servidor MCP en {url}: "
+            "¿está corriendo 'iso-trace mcp serve'? (revisar ISO_MCP_URL)"
+        )
+    return f"falló la conexión con {url}: {type(exc).__name__}: {exc}"
+
+
+def _sample_document(norma: str | None) -> tuple[str | None, str | None]:
+    """Un documento citado por otro (así las tools devuelven algo), preferentemente entre normas."""
+    from sqlalchemy import select
+
+    from app.models import Document, DocumentReference
+
+    with session_scope(_migrated_engine()) as session:
+        query = (
+            select(Document.code, Document.norma)
+            .join(DocumentReference, DocumentReference.target_document_id == Document.id)
+            .where(Document.is_active.is_(True))
+            .order_by(Document.norma, Document.code)
+            .limit(1)
+        )
+        if norma:
+            query = query.where(Document.norma == norma)
+        row = session.execute(query).first()
+    return (row[0], row[1]) if row else (None, None)
 
 
 @api_app.command("openapi")

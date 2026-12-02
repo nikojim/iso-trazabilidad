@@ -130,6 +130,28 @@ curl -G http://127.0.0.1:8000/api/documents/MC-SGI-001/dependencies \
 curl -G http://127.0.0.1:8000/api/graph --data-urlencode "code=PC-SGSA-914" --data-urlencode "direction=in"
 ```
 
+## Servidor MCP
+
+Además de la API REST, `iso-trace mcp serve` publica tools MCP de solo lectura para chatbots (README, «Servidor MCP»). Llaman a los mismos servicios en proceso; no pasan por esta API.
+
+| Tool | Equivale a |
+|---|---|
+| `get_document_citations(code?, name?, norma?, origins?, min_confidence="media", cross_norma_only=false, include_excerpts?, max_items?)` | `outgoing` + `unresolved` de `/references` |
+| `get_document_citers(...)` | `incoming` de `/references` |
+| `get_citation_impact(code?, name?, norma?, depth=2, origins?, min_confidence="media", cross_norma_only=false, max_items?)` | `/impact` |
+| `get_iso_trace_status()` | `/health` + `/normas` + la última corrida |
+
+**Contrato `schema_version = "1.0"`:**
+- Toda respuesta trae `status` (`found`, `ambiguous` con `candidates`, `not_found`) y `message`.
+- Un documento es `{id: "norma/código", code, norma, title, document_type, resolved}`.
+- Una relación agrega `cross_norma`, `origin` (`referencias` o `texto`), `confidence`, `declared_in_section`, `resolved`, `candidate_normas`, `pages` («N» o «N (aprox.)») y `excerpt` (≤ 200 caracteres o `null`).
+- `summary` cuenta todas las relaciones aunque `truncated = true`.
+- El impacto trae `direct` e `indirect` con `depth`, `relation`, `path`, `cross_norma` y `via_textual`, más `notice` (aviso de la regla 10).
+
+**Parámetros inválidos** (sin código ni nombre, profundidad fuera de rango): error de la tool con el motivo. Una falla inesperada se informa sin trazas y queda en el log `mcp-AAAAMMDD.log`.
+
+**HTTP:** Streamable HTTP en `/mcp`, modo sin estado, `Authorization: Bearer <ISO_MCP_TOKEN>` obligatorio (401 si falta). Escucha en `127.0.0.1:8765` por defecto.
+
 ## Seguridad
 
 - No hay autenticación en el MVP: la API escucha solo en `127.0.0.1`. Para exponerla en una red, ponerla detrás de un proxy inverso con autenticación.

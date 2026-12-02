@@ -30,6 +30,7 @@ flowchart LR
 | Servicios | `backend/app/services/` | Ingesta y sincronización, ediciones, grafo, impacto, validación, consultas, set de referencia | `db`, `models`, `ingestion` |
 | Persistencia | `backend/app/db/`, `models/`, `migrations/` | Motor SQLite con pragmas, sesiones, migraciones Alembic, modelos ORM | SQLAlchemy, Alembic |
 | API | `backend/app/api/`, `schemas/` | Rutas GET con respuestas Pydantic, errores uniformes, caché de grafos | FastAPI, servicios |
+| MCP | `backend/app/mcp_server.py`, `services/assistant.py` | Tools de solo lectura para chatbots (referencias, impacto por documento, estado): resolución por código o nombre, respuestas compactas con `norma/código`, HTTP con token o stdio, auditoría en `mcp-AAAAMMDD.log` | SDK `mcp`, servicios |
 | CLI | `backend/app/cli.py` | Único punto de escritura: `db init`, `ingest`, `ingest-file`, `prune`, más consultas y exportaciones | Typer, servicios |
 | Interfaz | `frontend/src/` | Consulta: búsqueda por norma, detalle, documento a modificar (lista y grafo completo resaltado), impacto, grafo por vecindad, calidad | React, TanStack Query, MUI, Cytoscape.js |
 
@@ -89,6 +90,16 @@ Una falla en estos pasos no deshace la ingesta (los documentos ya están publica
   - **Tipos:** se generan desde el esquema OpenAPI con `npm run gen:api`, y `test_openapi_contract.py` falla si `frontend/openapi.json` quedó desactualizado.
   - **Estado:** cada vista guarda el suyo en la URL.
   - **Grafo:** las vistas con Cytoscape (vecindad y documento a modificar) se cargan bajo demanda, porque es la dependencia más pesada. El grafo completo se pide una vez por `graph_version`.
+
+## Solución completa
+
+ISO Trace es el componente 2 de una solución de cuatro:
+1. chatbot con RAG (otro proyecto);
+2. trazabilidad documental (este repositorio);
+3. MCP de ISO Trace (`iso-trace mcp serve`);
+4. impacto por tema con un grafo de conocimiento en Neo4j y entidades extraídas por un LLM (proyecto futuro, con su propio MCP).
+
+El chatbot se conecta a ambos MCP. El identificador común de un documento es `norma/código`. Ver README, «Ideas y próximos pasos», para el puente propuesto hacia Neo4j.
 
 ## Decisiones
 
