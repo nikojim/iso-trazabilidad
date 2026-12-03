@@ -1,0 +1,22 @@
+# ISO Trace - respaldo de la base y del catálogo
+#
+# Qué hace : ejecuta deploy/backup.sh: copia la base (de forma segura, aunque esté en uso) y el
+#            catálogo a /var/backups/iso-trace, y borra los respaldos de más de 14 días.
+#            Lo dispara iso-trace-backup.timer.
+# Dónde va : /etc/systemd/system/iso-trace-backup.service
+# Correr ya: sudo systemctl start iso-trace-backup
+# Editar   : los días de retención con Environment=ISO_BACKUP_KEEP_DAYS=30 en [Service].
+
+[Unit]
+Description=ISO Trace - respaldo de la base y del catálogo
+
+[Service]
+Type=oneshot
+User=isotrace
+Group=isotrace
+ExecStart=/opt/iso-trace/app/deploy/backup.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iso-trace /var/backups/iso-trace
+ProtectHome=true
+PrivateTmp=true

@@ -1,0 +1,31 @@
+# ISO Trace - servidor MCP (las tools que usa el chatbot con RAG)
+#
+# Qué hace : mantiene corriendo "iso-trace mcp serve" en http://127.0.0.1:8765/mcp, con token.
+#            Arranca solo con el servidor y se reinicia si se cae.
+# Dónde va : /etc/systemd/system/iso-trace-mcp.service
+# Activar  : sudo systemctl daemon-reload && sudo systemctl enable --now iso-trace-mcp
+# Ver      : systemctl status iso-trace-mcp   ·   journalctl -u iso-trace-mcp -f
+# Editar   : solo si cambiaste el usuario (isotrace) o las carpetas (/opt/iso-trace/app,
+#            /var/lib/iso-trace). La URL, el puerto y el token salen del .env de la aplicación.
+
+[Unit]
+Description=ISO Trace - servidor MCP para el chatbot
+After=network.target
+
+[Service]
+Type=simple
+User=isotrace
+Group=isotrace
+WorkingDirectory=/opt/iso-trace/app
+ExecStart=/opt/iso-trace/app/.venv/bin/iso-trace mcp serve
+Restart=on-failure
+RestartSec=5
+# Seguridad: el proceso solo puede escribir en su carpeta de datos
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iso-trace
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

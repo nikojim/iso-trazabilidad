@@ -1,0 +1,16 @@
+# ISO Trace - programación del reintento semanal
+#
+# Qué hace : dispara iso-trace-retry.service los domingos a las 03:00.
+# Dónde va : /etc/systemd/system/iso-trace-retry.timer
+# Activar  : sudo systemctl enable --now iso-trace-retry.timer
+# Editar   : el día y la hora en OnCalendar (formato: DíaSemana AAAA-MM-DD HH:MM:SS).
+
+[Unit]
+Description=ISO Trace - reintento semanal de documentos fallidos (domingos 03:00)
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,6 @@
 # Integración del chatbot con RAG con el servidor MCP de ISO Trace
 
-> Para el equipo que desarrolla el chatbot con RAG. Explica cómo conectarlo a las herramientas de relaciones entre documentos que expone ISO Trace, qué cambiar en el código y en el prompt, y cómo validarlo. **El token no está en este documento**: se entrega por un canal seguro.
+> Para el equipo que desarrolla el chatbot con RAG. Explica cómo conectarlo a las herramientas de relaciones entre documentos que expone ISO Trace, qué cambiar en el código y en el prompt, y cómo validarlo. **El token no está en este documento**: se copia dentro del servidor, del `.env` de ISO Trace al del chatbot (sección 2).
 
 ## 1. Objetivo y arquitectura
 
@@ -38,14 +38,15 @@ Cada servidor tiene su URL y su token. Agregar el segundo, cuando exista, es sum
 
 | Dato | Valor |
 |---|---|
-| URL | `http://127.0.0.1:8765/mcp` si el chatbot corre en la misma máquina que ISO Trace. Si corre en otra, `http://<host de ISO Trace>:8765/mcp`; el equipo de ISO Trace confirma el valor |
-| Token | Lo entrega el equipo de ISO Trace **por un canal seguro**, nunca por chat, correo ni Git |
+| Despliegue | El chatbot y ISO Trace corren **en el mismo servidor Linux**. El MCP escucha solo en 127.0.0.1 y no se publica hacia la red |
+| URL | `http://127.0.0.1:8765/mcp`. Hay que usar `127.0.0.1` o `localhost`, no la IP ni el nombre del servidor: el MCP rechaza otro `Host` con 421 |
+| Token | El valor de `ISO_MCP_TOKEN` de `/opt/iso-trace/app/.env`. Se copia al `.env` del chatbot **dentro del servidor**, nunca por chat, correo ni Git |
 | Transporte | MCP *Streamable HTTP*, sin estado (cada llamada es independiente) |
 | Autenticación | Header `Authorization: Bearer <token>` en cada pedido. Sin él, o con un token incorrecto, responde 401 |
 | Contrato | `schema_version = "1.0"` en cada respuesta |
 | Identificador de documento | `norma/código`, por ejemplo `SGSI ISO 27001/PR-SGS-410` |
 
-**Variables en el `.env` del chatbot** (que no se sube a Git):
+**Variables en el `.env` del chatbot** (que no se sube a Git; con chmod 600 y dueño el usuario del chatbot):
 
 ```dotenv
 ISO_MCP_URL=http://127.0.0.1:8765/mcp
@@ -55,14 +56,18 @@ ISO_MCP_TOKEN=
 # TOPIC_MCP_TOKEN=
 ```
 
-**Lo que hace el equipo de ISO Trace antes de que lo prueben:**
-1. Actualiza la base: `uv run iso-trace ingest <carpeta> --incremental`.
-2. Levanta el servidor: `uv run iso-trace mcp serve`.
-3. Verifica que responde por HTTP con el token: `uv run iso-trace mcp check --remote` (las 4 tools en `ok`).
-4. Si el chatbot corre en otra máquina:
-   - pone `ISO_MCP_HOST=0.0.0.0` en su `.env`, para que el servidor escuche en la red;
-   - abre el puerto 8765 en el firewall;
-   - si el tráfico sale de la red local, pone el servidor detrás de un proxy con HTTPS.
+**En el servidor** (detalle en [despliegue.md](despliegue.md), pasos 7 a 9):
+- ISO Trace corre como servicios systemd:
+  - `iso-trace-mcp`, el MCP;
+  - `iso-trace-ingest.timer`, que actualiza los datos una vez por semana (domingos 01:00).
+- La unidad systemd del chatbot debe llevar `After=iso-trace-mcp.service` y `Wants=iso-trace-mcp.service`. Con `Wants` y no `Requires`, si el MCP se reinicia el chatbot sigue funcionando (ver 4.3).
+- Prueba rápida desde el usuario del chatbot:
+  ```bash
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8765/mcp
+  ```
+  Debe responder `401`: el MCP está arriba y exige token.
+- El equipo de ISO Trace verifica las 4 tools con `iso-trace mcp check --remote`.
+- Hoy el MCP no es accesible desde la red. Si el chatbot pasara a otra máquina, habría que publicarlo detrás de un proxy con HTTPS y cambiaría la URL; no está previsto por ahora.
 
 ## 3. Tools y forma de las respuestas
 

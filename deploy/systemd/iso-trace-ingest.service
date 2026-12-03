@@ -1,0 +1,29 @@
+# ISO Trace - ingesta incremental (lee los documentos y actualiza la base)
+#
+# Qué hace : ejecuta una vez "iso-trace ingest --incremental" (solo archivos nuevos o
+#            modificados) y termina. No se activa solo: lo dispara iso-trace-ingest.timer.
+# Dónde va : /etc/systemd/system/iso-trace-ingest.service
+# Correr ya: sudo systemctl start iso-trace-ingest      (a mano, sin esperar al timer)
+# Ver      : journalctl -u iso-trace-ingest -n 50   ·   iso-trace runs list
+# Editar   : en la copia de /etc/systemd/system (no en el clon). Si los documentos están en una
+#            carpeta compartida montada, descomentar RequiresMountsFor para que la ingesta no
+#            corra cuando el montaje no está disponible.
+
+[Unit]
+Description=ISO Trace - ingesta incremental
+After=network-online.target
+Wants=network-online.target
+#RequiresMountsFor=/srv/iso-trace/documents
+
+[Service]
+Type=oneshot
+User=isotrace
+Group=isotrace
+WorkingDirectory=/opt/iso-trace/app
+ExecStart=/opt/iso-trace/app/.venv/bin/iso-trace ingest --incremental
+TimeoutStartSec=2h
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iso-trace
+ProtectHome=true
+PrivateTmp=true

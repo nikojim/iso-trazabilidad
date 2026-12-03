@@ -2,7 +2,7 @@
 
 ISO Trace procesa los documentos del sistema de gestión de calidad ISO (PDF, Word y planillas Excel), identifica las referencias que cada documento declara en su sección **REFERENCIAS** y las que menciona en el cuerpo del texto (**referencias textuales**), y construye un grafo dirigido de relaciones. Con ese grafo responde una pregunta concreta: **si modifico este documento, ¿qué otros documentos podrían necesitar revisión?**
 
-> **Estado: MVP completo (fases 1 a 7 del [plan de implementación](docs/IMPLEMENTATION_PLAN.md)).** Funcionan la CLI (base, extracción, ingesta incremental con log por corrida, grafo único organizado por norma, impacto, exportación, validación y set de referencia), la API REST de consulta y la interfaz web. Además: catálogo de documentos por norma, editable a mano, y referencias textuales (menciones en el cuerpo, por código o por nombre) con su página, distinguidas en la interfaz. Queda pendiente anotar el set de referencia sobre los documentos reales para medir precisión y recall (ver [docs/operations.md](docs/operations.md)).
+> **Estado: MVP completo (fases 1 a 7 del [plan de implementación](docs/IMPLEMENTATION_PLAN.md)).** Funcionan la CLI (base, extracción, ingesta incremental con log por corrida, grafo único organizado por norma, impacto, exportación, validación y set de referencia), la API REST de consulta y la interfaz web. Además: catálogo de documentos por norma, editable a mano; referencias textuales (menciones en el cuerpo, por código o por nombre) con su página, distinguidas en la interfaz; un **servidor MCP** con 4 tools para que un chatbot consulte las relaciones entre documentos, y el **despliegue en un servidor Linux** con systemd. La dockerización está prevista ([Dockerización (futura)](#dockerización-futura)). Queda pendiente anotar el set de referencia sobre los documentos reales para medir precisión y recall (ver [docs/operations.md](docs/operations.md)).
 
 ---
 
@@ -24,6 +24,8 @@ ISO Trace procesa los documentos del sistema de gestión de calidad ISO (PDF, Wo
 - **Análisis de impacto** con profundidad configurable y la ruta que explica por qué aparece cada documento.
 - **Exportación** del grafo a GraphML y JSON, y a CSV (para Excel) del impacto, de la lista de documentos relacionados con un documento (lo que cita y quién lo cita) y de las referencias textuales.
 - **Panel de calidad**: secciones ambiguas, códigos inválidos, duplicados, autorreferencias, PDF que requieren OCR, títulos citados inconsistentes, documentos **mencionados en el texto pero no declarados en REFERENCIAS**, diferencias con la lista maestra y más.
+- **Servidor MCP de solo lectura** para chatbots: `get_document_citations`, `get_document_citers`, `get_citation_impact` y `get_iso_trace_status`, por HTTP con token o por stdio.
+- **Despliegue en Linux** (CentOS Stream 9) con systemd: servidor MCP permanente, ingesta incremental y reintento semanales, respaldo diario; opcionalmente, la interfaz web publicada con nginx por HTTPS ([docs/despliegue.md](docs/despliegue.md)).
 - **Interfaz web de consulta** con búsqueda por norma, detalle (con recuadros separados para la sección REFERENCIAS y para las menciones en el texto), **documento a modificar** (lo que cita y, opcionalmente, quién lo cita, en lista y resaltado sobre el grafo completo), impacto y grafo interactivo. Las referencias textuales se ven en naranja y punteadas, y un interruptor las excluye.
 
 ---
@@ -146,7 +148,11 @@ Una extracción fallida **nunca** borra referencias vigentes.
 
 ## Documentos soportados
 
-- **Formatos**: `.pdf` con texto seleccionable y `.docx`. Los PDF escaneados se detectan y se marcan como `requires_ocr` (el MVP no incluye OCR). Cualquier otra extensión se omite.
+- **Formatos**:
+  - `.pdf` con texto seleccionable y `.docx`: se analizan su sección REFERENCIAS y su cuerpo. Los PDF escaneados se detectan y se marcan como `requires_ocr` (el MVP no incluye OCR).
+  - Planillas `.xlsx`, `.xlsm` y `.xls`: se identifican por el nombre del archivo (o la propiedad `Referencia` en XLSX/XLSM) y quedan como documentos que se pueden citar, con estado `not_applicable`. No se analiza su contenido.
+  - Cualquier otra extensión se omite.
+  - Si un código tiene varios archivos en la misma norma, se prefiere PDF > DOCX > XLSX > XLSM > XLS (ver [Varias ediciones](#varias-ediciones-del-mismo-documento)).
 - **Código del documento**: se toma del nombre de archivo con la convención `CODE-VV Título.ext` (por ejemplo `PO-SGSA-918-02 Política de Gestión de Cambios.pdf`) y se confirma con la portada (`Referencia/Versión : CODE/VV`), el encabezado de página o las propiedades del Word. Si las fuentes se contradicen, no se publica nada y se registra una incidencia.
 - **Formato de las referencias**: códigos entre corchetes, como `[ES-SGC-001]`, con el patrón `[A-Z]{2,4}-[A-Z0-9]{2,5}-\d{3,5}`.
 
@@ -168,25 +174,39 @@ Procedimientos
 
 ```mermaid
 flowchart LR
-    F[(PDF / DOCX)] --> CLI[CLI Typer]
-    CLI --> X[Extractor<br/>PyMuPDF · python-docx]
+    F[(PDF / DOCX / Excel)] --> CLI[CLI Typer]
+    CLI --> X[Extractor<br/>PyMuPDF · python-docx · openpyxl]
     X --> S[Sincronización<br/>por documento]
     S --> DB[(SQLite)]
     DB --> G[Grafo NetworkX<br/>e impacto]
     G --> API[FastAPI<br/>solo lectura]
     API --> UI[React · MUI<br/>Cytoscape.js]
+    G --> MCP[Servidor MCP<br/>4 tools, solo lectura]
+    MCP --> BOT[Chatbot con RAG<br/>otro proyecto]
+    S --> CAT[[Catálogo CSV<br/>por norma]]
+    CAT --> S
 ```
+
+| Componente | Qué hace | Cómo se usa |
+|---|---|---|
+| **CLI** (`iso-trace`) | Ingesta, catálogo, validación, consultas, exportación y administración | Terminal; en el servidor, también la ejecutan los timers de systemd |
+| **Base SQLite** | Única fuente de verdad: documentos, referencias, evidencias, incidencias, corridas | La escribe solo la ingesta; la API y el MCP la leen |
+| **API REST** (FastAPI) | Consultas para la interfaz web | `iso-trace api serve` |
+| **Interfaz web** (React) | Búsqueda, detalle, impacto, grafo, documento a modificar, calidad | `npm run dev` en desarrollo; en el servidor, compilada y publicada con nginx (opcional) |
+| **Servidor MCP** | Tools de solo lectura para un chatbot | `iso-trace mcp serve` (HTTP con token) o stdio |
 
 | Área | Tecnología |
 |---|---|
 | Backend | Python ≥ 3.13, FastAPI, Pydantic v2, SQLAlchemy 2.x, Alembic, Typer |
 | Base de datos | SQLite (fuente de verdad; `foreign_keys=ON`, WAL) |
-| Procesamiento documental | PyMuPDF (PDF), python-docx (DOCX), expresiones regulares |
+| Procesamiento documental | PyMuPDF (PDF), python-docx (DOCX), openpyxl (XLSX/XLSM, solo identidad), expresiones regulares |
 | Grafo | NetworkX (`DiGraph`) |
 | Frontend | React, TypeScript, Vite, Material UI, Cytoscape.js, TanStack Query |
-| Calidad | pytest, Vitest, Ruff |
+| MCP | SDK oficial de Python (`mcp` 2.x), Streamable HTTP con token Bearer |
+| Calidad | pytest, Vitest, Ruff, oxlint |
+| Despliegue | uv, systemd y, opcional, nginx (Linux); Docker previsto |
 
-No se usan LLM, embeddings, RAG, LangChain ni Neo4j.
+No se usan LLM, embeddings, RAG, LangChain ni Neo4j: el chatbot con RAG y el impacto por tema con Neo4j son otros proyectos que se conectan por MCP (ver [Arquitectura de la solución completa](#arquitectura-de-la-solución-completa)).
 
 ---
 
@@ -209,9 +229,12 @@ iso-trazabilidad/
     tests/          # unit, integration, e2e, real
   frontend/
     src/{api,components,pages,graph,types}/
+  deploy/           # plantillas para el servidor Linux: systemd, .env de producción, update.sh, backup.sh
+  scripts/          # corpus de demostración y tarea programada de Windows
+  docs/             # plan de implementación, documentación técnica, despliegue e integración del chatbot
   data/             # documentos, iso.db, logs y catálogo por norma (fuera de Git)
-  docs/             # plan de implementación y documentación técnica
-  pyproject.toml
+  samples/, golden/ # documentos reales y set de referencia para pruebas opcionales (fuera de Git)
+  pyproject.toml, uv.lock
   .env.example
 ```
 
@@ -219,7 +242,7 @@ iso-trazabilidad/
 
 ## Instalación
 
-Requisitos: Python 3.13 o superior con [uv](https://docs.astral.sh/uv/), y Node.js LTS.
+Requisitos: Python 3.13 o superior con [uv](https://docs.astral.sh/uv/), y Node.js LTS (20.19 o superior, por Vite 8) para la interfaz web.
 
 ```bash
 # Backend
@@ -231,6 +254,8 @@ uv run iso-trace db init
 cd frontend
 npm ci
 ```
+
+Esto es para desarrollo, en la PC. Para instalarlo en un **servidor Linux** (servidor MCP para el chatbot con RAG en el mismo servidor, ingesta y respaldo programados con systemd y, si hace falta, la interfaz web publicada con nginx), seguir [docs/despliegue.md](docs/despliegue.md). Para la dockerización prevista, ver [Dockerización (futura)](#dockerización-futura).
 
 ---
 
@@ -264,6 +289,8 @@ Variables de entorno (archivo `.env` en la raíz del repositorio). `.env` y las 
 | `ISO_EXTRACTION_CONFIG` | — | TOML opcional: alias de encabezados, terminadores y subgrupos (`[referencias]`) y búsqueda textual (`[textual]`) |
 | `ISO_REAL_SAMPLES_DIR` | — | Documentos reales para las pruebas opcionales |
 | `ISO_GOLDEN_SET` | — | CSV local con las referencias esperadas |
+
+En el servidor Linux se usa [deploy/env.production.example](deploy/env.production.example), con rutas absolutas fuera del clon (`/var/lib/iso-trace`, `/srv/iso-trace/documents`).
 
 Ejemplo de `[textual]` en el TOML de `ISO_EXTRACTION_CONFIG` (todos los valores son opcionales):
 
@@ -330,7 +357,12 @@ iso-trace validar-lista-maestra --file "data/documents/SGSA ISO 20000/LC-SGSA-91
 # Servidor MCP para chatbots (ver "Servidor MCP"): HTTP con token, stdio y prueba de humo
 iso-trace mcp serve
 iso-trace mcp serve --transport stdio
-iso-trace mcp check
+iso-trace mcp check              # las 4 tools en el mismo proceso
+iso-trace mcp check --remote     # las 4 tools por HTTP, con ISO_MCP_URL e ISO_MCP_TOKEN
+
+# API REST para la interfaz web, y su esquema OpenAPI (lo usa npm run gen:api)
+iso-trace api serve
+iso-trace api openapi -o frontend/openapi.json
 
 # Exportar el grafo completo a un solo archivo
 iso-trace graph export --format graphml --output data/export/grafo.graphml
@@ -348,6 +380,17 @@ iso-trace prune --missing
 iso-trace golden draft samples --output golden/borrador.csv
 iso-trace golden evaluate golden/expected.csv --samples samples
 ```
+
+`iso-trace --help` y `iso-trace <comando> --help` muestran todas las opciones.
+
+### Ingesta programada
+
+| Dónde | Cómo |
+|---|---|
+| PC con Windows | `scripts/register-ingest-task.ps1` registra en el Programador de tareas la ingesta incremental y el reintento (`--retry-failed`) semanales. Detalle en [docs/operations.md](docs/operations.md) |
+| Servidor Linux | Timers de systemd: ingesta y reintento los domingos y respaldo diario ([docs/despliegue.md](docs/despliegue.md)) |
+
+El resultado de cada corrida se ve con `iso-trace runs list` y en el log de `ISO_LOG_DIR`.
 
 ---
 
@@ -398,10 +441,10 @@ ISO Trace publica un servidor [MCP](https://modelcontextprotocol.io) de **solo l
 |---|---|---|
 | `get_document_citations` | Documentos que **cita** el documento (salientes), en todas las normas | `code` y/o `name`, `norma`, `origins` (`referencias`, `texto`), `min_confidence`, `cross_norma_only`, `include_excerpts`, `max_items` |
 | `get_document_citers` | Documentos que **lo citan** (entrantes): posibles documentos a revisar si cambia | Los mismos |
-| `get_citation_impact` | Impacto **por citas** de modificarlo: quienes lo citan, directa o indirectamente, con la ruta de citas | `code` y/o `name`, `norma`, `depth` (1-10), `origins`, `min_confidence`, `cross_norma_only` |
+| `get_citation_impact` | Impacto **por citas** de modificarlo: quienes lo citan, directa o indirectamente, con la ruta de citas | `code` y/o `name`, `norma`, `depth` (1-10, por defecto 2), `origins`, `min_confidence`, `cross_norma_only`, `max_items` |
+| `get_iso_trace_status` | Frescura de los datos: última ingesta, versión del grafo, totales por norma | — |
 
 > El impacto **por tema** («si toco el acceso al firewall, ¿qué documentos modifico?») no está en este servidor: lo va a responder el MCP del componente de grafo de conocimiento (ver [Ideas y próximos pasos](#ideas-y-próximos-pasos)). `get_citation_impact` solo recorre las citas entre documentos.
-| `get_iso_trace_status` | Frescura de los datos: última ingesta, versión del grafo, totales por norma | — |
 
 - **Documento por código, por nombre o por ambos.** El nombre se compara con el título y con el nombre y los alias del catálogo: exacto, luego parcial, luego aproximado. Si el código está en varias normas, el nombre o `norma` desempatan.
 - **Sin errores ante la ambigüedad:** la respuesta trae `status` = `found`, `ambiguous` (con `candidates`, para que el chatbot pregunte cuál) o `not_found` (con sugerencias).
@@ -486,10 +529,14 @@ uv run iso-trace mcp check --remote
 
 ### Integrarlo al chatbot (otro proyecto)
 
-1. **Registrar el servidor** en el cliente MCP del chatbot: URL `http://<host>:8765/mcp` y header `Authorization: Bearer <ISO_MCP_TOKEN>`. Si el chatbot corre en otro equipo, publicar el puerto detrás de un proxy con TLS.
+El chatbot con RAG corre en el **mismo servidor Linux** que ISO Trace y se conecta directo al MCP, sin gateway ni proxy:
+
+1. **Conexión:** URL `http://127.0.0.1:8765/mcp` y header `Authorization: Bearer <ISO_MCP_TOKEN>`. El token se copia, dentro del servidor, del `.env` de ISO Trace al del chatbot. Con la IP o el nombre del servidor en la URL el MCP responde 421: tiene que ser `127.0.0.1` o `localhost`.
 2. **Metadatos del RAG:** al indexar, guardar en cada fragmento el código y la norma (`norma/código`). El nombre del archivo (`CODE-VV Título.ext`), la primera carpeta y `data/catalog/<norma>.csv` los dan. Así el modelo pasa a la tool el código exacto de lo que recuperó.
-3. **Prompt de sistema sugerido:** «Para el contenido de un documento usá la búsqueda documental. Para saber qué cita un documento, quién lo cita o qué revisar si cambia (también entre normas), usá las tools de ISO Trace. Si la respuesta es `ambiguous`, preguntá al usuario cuál de los candidatos quiso decir. El impacto son posibles documentos a revisar, no una certeza.» El servidor también envía estas instrucciones al conectarse.
-4. **Mismos documentos:** el RAG y `iso-trace ingest` deben leer la misma carpeta, y hay que correr la ingesta cuando cambien los documentos.
+3. **Prompt de sistema:** cuándo usar el RAG (contenido) y cuándo las tools (relaciones), qué hacer ante `ambiguous` y que el impacto son posibles documentos a revisar. El servidor también envía estas instrucciones al conectarse.
+4. **Mismos documentos:** el RAG y la ingesta de ISO Trace deben leer la misma carpeta.
+
+El documento para el equipo del chatbot, con el código de conexión, el bloque de prompt, los criterios de aceptación y las preguntas de evaluación, es [docs/integracion-chatbot-mcp.md](docs/integracion-chatbot-mcp.md). La instalación en el servidor está en [docs/despliegue.md](docs/despliegue.md), paso 9.
 
 ---
 
@@ -852,7 +899,7 @@ RETURN c.id, d.id, r.origin;
 3. Copiar los archivos a la carpeta `import/` de Neo4j y ejecutar `cypher-shell -f import.cypher`, o hacer que el componente 4 los lea.
 4. El componente 4 corre su extracción con el LLM (solo sobre documentos nuevos o modificados: puede usar `sha256` o `graph_version`) y crea o actualiza las relaciones `TRATA_SOBRE`.
 
-Se puede automatizar con el Programador de tareas de Windows después de cada ingesta.
+Se puede automatizar después de cada ingesta: en el servidor, con un timer de systemd como los de [deploy/systemd](deploy/systemd/); en Docker, como un servicio más del compose.
 
 **Decisiones a tomar cuando arranque el componente 4.**
 - ¿Se exportan las menciones textuales de confianza baja? Propuesta: no, igual que en el grafo de ISO Trace (`min_confidence = media`).
@@ -904,11 +951,126 @@ impact_by_topic(description: str, normas?: list[str], depth?: int)
 
 ---
 
+## Dockerización (futura)
+
+Hoy ISO Trace se despliega en un servidor Linux con systemd ([docs/despliegue.md](docs/despliegue.md)): servidor MCP, ingesta, reintento y respaldo programados y, opcionalmente, la interfaz web y la API detrás de nginx. El objetivo a futuro es correr **la aplicación completa** en contenedores, junto con el chatbot con RAG y, más adelante, el componente de impacto por tema. Esta sección reúne lo que hay que tener en cuenta para que esa migración sea directa.
+
+### Lo que ya está resuelto
+
+No hace falta cambiar el código de la aplicación:
+- Toda la configuración va por variables de entorno (`ISO_*`), que tienen prioridad sobre `.env`.
+- Las rutas a la base, los documentos, el catálogo y los logs son configurables y quedan fuera del código: cada una pasa a ser un volumen.
+- La web llama a la API por la ruta relativa `/api`, así que no se compila con ninguna URL.
+- El MCP no guarda estado y no necesita la API.
+- El despliegue con systemd ya separa código (`/opt`), estado (`/var/lib`) y documentos (`/srv`), igual que lo harían los volúmenes.
+- La plantilla de nginx ([deploy/nginx/iso-trace.conf](deploy/nginx/iso-trace.conf)) sirve casi igual para el contenedor `web`: solo cambia `127.0.0.1:8000` por `api:8000`.
+- El chatbot lee la URL del MCP de su `.env`: al pasar a Docker solo cambia de `http://127.0.0.1:8765/mcp` a `http://mcp:8765/mcp`.
+
+### Puntos a tener en cuenta
+
+1. **SQLite compartida entre contenedores (lo más importante).**
+   - La API, el MCP y la ingesta abren la misma base. Funciona si comparten un volumen en un **disco local del mismo host**.
+   - No funciona bien en NFS, SMB ni carpetas de Windows montadas con Docker Desktop: WAL y los bloqueos fallan.
+   - Si algún día hicieran falta varios hosts, habría que pasar a otra base.
+2. **El header `Host` del MCP.**
+   - En el contenedor, el MCP escucha en `0.0.0.0` (`ISO_MCP_HOST=0.0.0.0`) y el chatbot lo llama por el nombre del servicio (`http://mcp:8765/mcp`).
+   - El SDK de MCP solo activa el chequeo de `Host` (protección contra *DNS rebinding*) cuando escucha en `127.0.0.1`, así que en Docker no interfiere.
+   - A cambio, **la seguridad depende del token y de no publicar el puerto 8765** (sin `ports:`): solo lo alcanzan los contenedores de la red interna.
+3. **Migraciones como paso aparte.** La API y el MCP no migran al arrancar: verifican la versión de la base y, si está desactualizada, no arrancan. En el compose, un servicio `migrate` corre `iso-trace db init` y los demás esperan a que termine (`depends_on: condition: service_completed_successfully`).
+4. **Ingesta, reintento y respaldo programados.** Reemplazan a los timers de systemd. Lo más simple: el cron del host ejecuta `docker compose run --rm ingest` (y lo mismo para `retry` y `backup`). Alternativa: un contenedor con un planificador como supercronic. El bloqueo de ingesta está en la base, así que dos corridas no se pisan.
+5. **Usuario y permisos.** Las imágenes corren con un usuario no root de UID fijo (por ejemplo 10001), dueño de los volúmenes de datos. Los documentos se montan de solo lectura (`:ro`).
+6. **Catálogo editable a mano.** Montarlo como carpeta del host (*bind mount*), no como volumen con nombre, para poder seguir editando los CSV.
+7. **Imágenes.**
+   - **Backend:** base Debian slim (no Alpine, por las ruedas de PyMuPDF), `uv` copiado de su imagen oficial e instalación con `uv sync --frozen --no-dev`. **Una sola imagen** para `migrate`, `mcp`, `api` e `ingest`, cambiando el comando.
+   - **Web:** multi-stage. `npm run build` en una etapa con Node; el resultado se sirve con un nginx que además redirige `/api` al contenedor de la API. Es el único servicio que publica un puerto, con HTTPS y acceso restringido, porque la API no tiene autenticación.
+8. **Healthchecks.** La API tiene `/api/health`. El MCP responde 401 sin token: el healthcheck puede verificar ese 401, o se agrega un `/health` sin token que no exponga datos.
+9. **Secretos e imagen limpia.** El token va por `env_file` o *secrets* de Docker, nunca dentro de la imagen. Un `.dockerignore` excluye `.env`, `data/`, `samples/`, `golden/`, `node_modules/` y `.venv/`, para que **ningún documento interno quede en la imagen**.
+10. **Logs y zona horaria.** Los logs de ingesta y la auditoría del MCP siguen en archivos dentro del volumen de datos; los de uvicorn van a `docker logs`. Fijar `TZ` para que las fechas coincidan con la hora local.
+11. **Respaldo.** `deploy/backup.sh` sirve igual: se ejecuta en un contenedor con el volumen de datos montado y `sqlite3` instalado, o desde el host sobre el volumen.
+
+### Servicios previstos
+
+| Servicio | Imagen | Comando | Puertos |
+|---|---|---|---|
+| `migrate` | `iso-trace` | `iso-trace db init` (corre y termina) | — |
+| `mcp` | `iso-trace` | `iso-trace mcp serve` | Ninguno (red interna) |
+| `api` | `iso-trace` | `iso-trace api serve` | Ninguno (lo alcanza `web`) |
+| `ingest`, `retry` | `iso-trace` | `iso-trace ingest --incremental` (`--retry-failed`), disparados por cron | — |
+| `backup` | `iso-trace` | `deploy/backup.sh`, disparado por cron | — |
+| `web` | `iso-trace-web` (nginx) | Web compilada + proxy de `/api` | 443 |
+| `chatbot` | la del chatbot | — | El que use el chatbot |
+| Componente 4 | la suya + Neo4j | Impacto por tema, con su propio MCP | Ninguno (red interna) |
+
+| Volumen | Contenido | Tipo |
+|---|---|---|
+| `iso-data` | `iso.db` y logs | Volumen con nombre, disco local |
+| `./catalog` | Catálogo por norma, editable | Carpeta del host |
+| `./documents` | Documentos, una carpeta por norma | Carpeta del host (o montaje SMB), solo lectura |
+
+### Boceto (no probado)
+
+Punto de partida para cuando se encare; los valores de las rutas siguen los de arriba.
+
+```dockerfile
+# Dockerfile (backend: una imagen para migrate, mcp, api, ingest)
+FROM python:3.13-slim
+COPY --from=ghcr.io/astral-sh/uv:<versión> /uv /usr/local/bin/uv
+RUN apt-get update && apt-get install -y --no-install-recommends sqlite3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md alembic.ini ./
+COPY backend ./backend
+COPY deploy ./deploy
+RUN uv sync --frozen --no-dev && useradd --uid 10001 --no-create-home isotrace
+ENV PATH="/app/.venv/bin:$PATH" \
+    ISO_DATABASE_URL=sqlite:////data/iso.db ISO_LOG_DIR=/data/logs \
+    ISO_CATALOG_DIR=/catalog ISO_DOCUMENTS_DIR=/documents \
+    ISO_MCP_HOST=0.0.0.0 ISO_API_HOST=0.0.0.0
+USER isotrace
+```
+
+```yaml
+# docker-compose.yml (extracto)
+x-iso: &iso
+  image: iso-trace
+  env_file: iso-trace.env           # ISO_MCP_TOKEN y lo que cambie; nunca en Git
+  volumes:
+    - iso-data:/data
+    - ./catalog:/catalog
+    - ./documents:/documents:ro
+services:
+  migrate: { <<: *iso, command: ["iso-trace", "db", "init"] }
+  mcp:
+    <<: *iso
+    command: ["iso-trace", "mcp", "serve"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    restart: unless-stopped         # sin "ports": solo red interna
+  ingest: { <<: *iso, command: ["iso-trace", "ingest", "--incremental"], profiles: ["jobs"] }
+  chatbot:
+    image: chatbot-rag
+    environment: { ISO_MCP_URL: "http://mcp:8765/mcp" }
+    env_file: chatbot.env           # incluye ISO_MCP_TOKEN
+    depends_on: [mcp]
+volumes:
+  iso-data:
+```
+
+El servicio `ingest` lleva `profiles: ["jobs"]` para que `docker compose up` no lo arranque; lo dispara el cron del host con `docker compose run --rm ingest`.
+
+### Qué preparar desde ahora
+
+- Mantener la separación de carpetas del despliegue actual: al migrar, `/var/lib/iso-trace` pasa al volumen `iso-data`, el catálogo a `./catalog` y los documentos a `./documents`, copiándolos tal cual.
+- Que el chatbot tome la URL y el token del MCP de variables de entorno, sin valores fijos en su código.
+- No agregar a ISO Trace dependencias de rutas absolutas ni de servicios del host: todo lo nuevo, configurable por `ISO_*`.
+
+---
+
 ## Confidencialidad
 
 - Los documentos de la organización son **confidenciales**. `samples/`, `data/` y `golden/` están en `.gitignore` y nunca deben subirse al repositorio.
-- La API no tiene autenticación en el MVP y escucha solo en `127.0.0.1`. Para exponerla en una red hay que ponerla detrás de un proxy inverso con autenticación.
+- La API no tiene autenticación en el MVP y escucha solo en `127.0.0.1`. Para usar la web desde otras PC se publica detrás de nginx con HTTPS, limitando por IP y, si se accede desde afuera de la red, con usuario y contraseña ([docs/despliegue.md](docs/despliegue.md), paso 10).
 - La API nunca entrega los archivos originales, solo metadatos y extractos de evidencia.
+- El servidor MCP exige token en HTTP y, en el servidor Linux, escucha solo en `127.0.0.1`. Sus respuestas (títulos, páginas y extractos) llegan al proveedor del LLM del chatbot: si no está permitido, `ISO_MCP_INCLUDE_EXCERPTS=false`. Su auditoría nunca registra extractos.
+- Los tokens y credenciales van en `.env` (fuera de Git), nunca en el código, en una imagen de Docker ni en mensajes.
 
 ---
 
@@ -923,3 +1085,6 @@ impact_by_topic(description: str, normas?: list[str], depth?: int)
 | [docs/architecture.md](docs/architecture.md) | Capas, flujo de ingesta, grafo e impacto, decisiones y niveles de prueba |
 | [docs/data-model.md](docs/data-model.md) | Tablas, estados de extracción, garantías del esquema y migraciones |
 | [docs/operations.md](docs/operations.md) | Instalación, operación diaria, ingesta programada, interpretación de incidencias, set de referencia, copias de seguridad y rendimiento |
+| [docs/despliegue.md](docs/despliegue.md) | Despliegue en un servidor Linux, paso a paso: carpetas, uv, `.env` de producción, servicios systemd (MCP, ingesta, reintento y respaldo), conexión del chatbot, interfaz web con nginx (opcional), operación y problemas frecuentes |
+| [deploy/README.md](deploy/README.md) | Qué es cada plantilla de `deploy/`, adónde se copia y en qué paso se usa |
+| [docs/integracion-chatbot-mcp.md](docs/integracion-chatbot-mcp.md) | Para el equipo del chatbot con RAG: conexión al MCP, cambios en el código y en el prompt, criterios y preguntas de evaluación |

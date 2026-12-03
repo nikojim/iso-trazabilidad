@@ -1,12 +1,14 @@
 <#
 .SYNOPSIS
-    Registra en el Programador de tareas de Windows la ingesta incremental periódica de ISO Trace.
+    Registra en el Programador de tareas de Windows la ingesta incremental semanal de ISO Trace.
 
 .DESCRIPTION
     Crea (o reemplaza) dos tareas del usuario actual:
       - "ISO Trace - ingesta incremental": `iso-trace ingest --incremental` sobre la raíz
-        completa de documentos, cada -IntervalMinutes minutos.
+        completa de documentos, una vez por semana (-IngestDay a las -IngestAt; por defecto,
+        domingos 01:00).
       - "ISO Trace - reintento semanal": lo mismo con --retry-failed, los domingos a -RetryAt.
+    Si la PC estaba apagada o sin sesión a esa hora, la corrida se hace en cuanto se pueda.
     Se ejecutan desde la carpeta del proyecto, así que leen su .env (ISO_DOCUMENTS_DIR,
     ISO_DATABASE_URL...). Si una corrida sigue en curso, la siguiente no se inicia.
     Corren sin ventana (conhost --headless) y solo con la sesión del usuario iniciada, que es
@@ -15,14 +17,14 @@
 .EXAMPLE
     .\scripts\register-ingest-task.ps1
 .EXAMPLE
-    .\scripts\register-ingest-task.ps1 -IntervalMinutes 60 -NoWeeklyRetry
+    .\scripts\register-ingest-task.ps1 -IngestDay Monday -IngestAt 08:00 -NoWeeklyRetry
 .EXAMPLE
     .\scripts\register-ingest-task.ps1 -Unregister
 #>
 [CmdletBinding()]
 param(
-    [ValidateRange(5, 1440)]
-    [int]$IntervalMinutes = 30,
+    [System.DayOfWeek]$IngestDay = [System.DayOfWeek]::Sunday,
+    [string]$IngestAt = "01:00",
     [string]$RetryAt = "03:15",
     [switch]$NoWeeklyRetry,
     [switch]$Unregister,
@@ -64,13 +66,12 @@ $settings = New-ScheduledTaskSettingsSet `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 
-$every = New-ScheduledTaskTrigger -Once -At (Get-Date).Date `
-    -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
+$ingestWeekly = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $IngestDay -At $IngestAt
 Register-ScheduledTask -TaskPath $TaskPath -TaskName $IngestTask -Force `
-    -Action (New-IngestAction "--incremental") -Trigger $every `
+    -Action (New-IngestAction "--incremental") -Trigger $ingestWeekly `
     -Principal $principal -Settings $settings `
     -Description "Ingesta incremental de ISO Trace (solo archivos nuevos o modificados)" | Out-Null
-Write-Host "Registrada: $IngestTask (cada $IntervalMinutes min, desde $ProjectDir)"
+Write-Host "Registrada: $IngestTask ($IngestDay $IngestAt, desde $ProjectDir)"
 
 if ($NoWeeklyRetry) {
     if (Get-ScheduledTask -TaskPath $TaskPath -TaskName $RetryTask -ErrorAction SilentlyContinue) {

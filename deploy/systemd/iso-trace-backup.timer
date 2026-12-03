@@ -1,0 +1,16 @@
+# ISO Trace - programación del respaldo diario
+#
+# Qué hace : dispara iso-trace-backup.service todos los días a las 02:30.
+# Dónde va : /etc/systemd/system/iso-trace-backup.timer
+# Activar  : sudo systemctl enable --now iso-trace-backup.timer
+# Editar   : la hora en OnCalendar.
+
+[Unit]
+Description=ISO Trace - respaldo diario (02:30)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

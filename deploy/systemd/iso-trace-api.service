@@ -1,0 +1,32 @@
+# ISO Trace - API REST (OPCIONAL: solo si se publica la interfaz web con nginx)
+#
+# Qué hace : mantiene corriendo "iso-trace api serve" en http://127.0.0.1:8000. La usa la
+#            interfaz web; nginx la publica en https://<dominio>/api. El chatbot NO la necesita.
+# Dónde va : /etc/systemd/system/iso-trace-api.service
+# Activar  : sudo systemctl daemon-reload && sudo systemctl enable --now iso-trace-api
+# Ver      : systemctl status iso-trace-api   ·   journalctl -u iso-trace-api -f
+# Editar   : solo si cambiaste el usuario (isotrace) o las carpetas. Host y puerto salen del .env
+#            (ISO_API_HOST, ISO_API_PORT): dejarlos en 127.0.0.1:8000, porque la API no tiene
+#            autenticación y solo nginx debe llegar a ella.
+
+[Unit]
+Description=ISO Trace - API REST (para la interfaz web)
+After=network.target
+
+[Service]
+Type=simple
+User=isotrace
+Group=isotrace
+WorkingDirectory=/opt/iso-trace/app
+ExecStart=/opt/iso-trace/app/.venv/bin/iso-trace api serve
+Restart=on-failure
+RestartSec=5
+# Seguridad: el proceso solo puede escribir en su carpeta de datos
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iso-trace
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

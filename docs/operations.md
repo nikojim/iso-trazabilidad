@@ -86,15 +86,12 @@ Lo recomendado es **programar la ingesta incremental de la raíz completa**, no 
 En Windows, desde la carpeta del proyecto:
 
 ```powershell
-.\scripts
-egister-ingest-task.ps1                    # cada 30 min + reintento los domingos 03:15
-.\scripts
-egister-ingest-task.ps1 -IntervalMinutes 60 -NoWeeklyRetry
-.\scripts
-egister-ingest-task.ps1 -Unregister        # quitar las tareas
+.\scripts\register-ingest-task.ps1                    # domingos 01:00 + reintento los domingos 03:15
+.\scripts\register-ingest-task.ps1 -IngestDay Monday -IngestAt 08:00 -NoWeeklyRetry
+.\scripts\register-ingest-task.ps1 -Unregister        # quitar las tareas
 ```
 
-Crea en la carpeta **ISO Trace** del Programador de tareas una tarea que ejecuta `uv run iso-trace ingest --incremental`, y otra semanal con `--retry-failed`. Las dos corren desde la carpeta del proyecto, así que usan su `.env`.
+Crea en la carpeta **ISO Trace** del Programador de tareas una tarea semanal que ejecuta `uv run iso-trace ingest --incremental` (por defecto, domingos 01:00), y otra semanal con `--retry-failed`. Si la PC estaba apagada a esa hora, la corrida se hace en cuanto vuelve a estar disponible. Las dos corren desde la carpeta del proyecto, así que usan su `.env`.
 
 - **Corridas superpuestas:** si una corrida sigue en curso, no se inicia otra. La base además lo impide con su propio bloqueo.
 - **Ventana y sesión:** las tareas corren sin ventana y solo mientras el usuario tiene la sesión iniciada, que es lo que necesitan OneDrive y las unidades de red mapeadas. Para que corran sin sesión, cambiar la tarea a "Ejecutar tanto si el usuario inició sesión como si no" y usar en `ISO_DOCUMENTS_DIR` una ruta UNC (`\\servidor\recurso`), no una letra de unidad.

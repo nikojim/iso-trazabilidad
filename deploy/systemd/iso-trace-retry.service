@@ -1,0 +1,28 @@
+# ISO Trace - reintento de documentos fallidos o a revisar
+#
+# Qué hace : ejecuta una vez "iso-trace ingest --incremental --retry-failed": vuelve a procesar
+#            los documentos que quedaron con error o en revisión aunque no hayan cambiado.
+#            Lo dispara iso-trace-retry.timer.
+# Dónde va : /etc/systemd/system/iso-trace-retry.service
+# Correr ya: sudo systemctl start iso-trace-retry
+# Editar   : igual que iso-trace-ingest.service (RequiresMountsFor si hay carpeta montada,
+#            en la copia de /etc/systemd/system).
+
+[Unit]
+Description=ISO Trace - reintento de documentos fallidos o a revisar
+After=network-online.target
+Wants=network-online.target
+#RequiresMountsFor=/srv/iso-trace/documents
+
+[Service]
+Type=oneshot
+User=isotrace
+Group=isotrace
+WorkingDirectory=/opt/iso-trace/app
+ExecStart=/opt/iso-trace/app/.venv/bin/iso-trace ingest --incremental --retry-failed
+TimeoutStartSec=2h
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iso-trace
+ProtectHome=true
+PrivateTmp=true

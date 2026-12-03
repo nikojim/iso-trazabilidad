@@ -1,0 +1,22 @@
+# ISO Trace - programación de la ingesta incremental
+#
+# Qué hace : dispara iso-trace-ingest.service una vez por semana, los domingos a las 01:00
+#            (antes del respaldo de las 02:30 y del reintento de las 03:00). Equivale a la
+#            tarea del Programador de tareas de Windows de scripts/register-ingest-task.ps1.
+# Dónde va : /etc/systemd/system/iso-trace-ingest.timer
+# Activar  : sudo systemctl enable --now iso-trace-ingest.timer
+# Ver      : systemctl list-timers 'iso-trace*'   (próxima y última ejecución)
+# Urgente  : sudo systemctl start iso-trace-ingest   (no hace falta esperar al domingo)
+# Editar   : el día y la hora en OnCalendar. Ejemplos: Mon *-*-* 06:00 (lunes 06:00),
+#            daily (todos los días 00:00), *:0/30 (cada 30 minutos).
+
+[Unit]
+Description=ISO Trace - ingesta incremental semanal (domingos 01:00)
+
+[Timer]
+OnCalendar=Sun *-*-* 01:00:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
