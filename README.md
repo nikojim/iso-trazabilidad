@@ -1067,7 +1067,7 @@ El servicio `ingest` lleva `profiles: ["jobs"]` para que `docker compose up` no 
 ## Confidencialidad
 
 - Los documentos de la organización son **confidenciales**. `samples/`, `data/` y `golden/` están en `.gitignore` y nunca deben subirse al repositorio.
-- La API no tiene autenticación en el MVP y escucha solo en `127.0.0.1`. Para usar la web desde otras PC se publica detrás de nginx con HTTPS, limitando por IP y, si se accede desde afuera de la red, con usuario y contraseña ([docs/despliegue.md](docs/despliegue.md), paso 10).
+- La API no tiene autenticación en el MVP y escucha solo en `127.0.0.1`. Para usar la web en el servidor sin publicarla, alcanza con un túnel SSH ([docs/despliegue.md](docs/despliegue.md), paso 10A). Para que la usen otras PC se publica detrás de nginx con HTTPS, limitando por IP y, si se accede desde afuera de la red, con usuario y contraseña (paso 10B).
 - La API nunca entrega los archivos originales, solo metadatos y extractos de evidencia.
 - El servidor MCP exige token en HTTP y, en el servidor Linux, escucha solo en `127.0.0.1`. Sus respuestas (títulos, páginas y extractos) llegan al proveedor del LLM del chatbot: si no está permitido, `ISO_MCP_INCLUDE_EXCERPTS=false`. Su auditoría nunca registra extractos.
 - Los tokens y credenciales van en `.env` (fuera de Git), nunca en el código, en una imagen de Docker ni en mensajes.
@@ -1085,6 +1085,7 @@ El servicio `ingest` lleva `profiles: ["jobs"]` para que `docker compose up` no 
 | [docs/architecture.md](docs/architecture.md) | Capas, flujo de ingesta, grafo e impacto, decisiones y niveles de prueba |
 | [docs/data-model.md](docs/data-model.md) | Tablas, estados de extracción, garantías del esquema y migraciones |
 | [docs/operations.md](docs/operations.md) | Instalación, operación diaria, ingesta programada, interpretación de incidencias, set de referencia, copias de seguridad y rendimiento |
-| [docs/despliegue.md](docs/despliegue.md) | Despliegue en un servidor Linux, paso a paso: carpetas, uv, `.env` de producción, servicios systemd (MCP, ingesta, reintento y respaldo), conexión del chatbot, interfaz web con nginx (opcional), operación y problemas frecuentes |
+| [docs/despliegue.md](docs/despliegue.md) | Despliegue en un servidor Linux, paso a paso: carpetas, uv, `.env` de producción, servicios systemd (MCP, ingesta, reintento y respaldo), conexión del chatbot, interfaz web por túnel SSH o con nginx (opcional), operación y problemas frecuentes |
+| [docs/ubicaciones-servidor.md](docs/ubicaciones-servidor.md) | Mapa del servidor: en qué ruta queda cada archivo (código, `.env`, datos, servicios, nginx, claves de GitHub, proxy) y cómo traer una versión nueva de Git |
 | [deploy/README.md](deploy/README.md) | Qué es cada plantilla de `deploy/`, adónde se copia y en qué paso se usa |
 | [docs/integracion-chatbot-mcp.md](docs/integracion-chatbot-mcp.md) | Para el equipo del chatbot con RAG: conexión al MCP, cambios en el código y en el prompt, criterios y preguntas de evaluación |

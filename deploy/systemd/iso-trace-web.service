@@ -1,0 +1,36 @@
+# ISO Trace - interfaz web para usar por túnel SSH (OPCIONAL: paso 10A de la guía)
+#
+# Qué hace : mantiene corriendo "vite preview" en http://127.0.0.1:4173: entrega la web compilada
+#            (frontend/dist) y deriva /api/ a iso-trace-api (127.0.0.1:8000). Desde la PC se entra
+#            con un túnel SSH. Con nginx (paso 10B) NO se usa: ahí nginx entrega la web.
+# Requisito: la web compilada (npm ci && npm run build en frontend/, paso 10A.1).
+# Dónde va : /etc/systemd/system/iso-trace-web.service
+# Activar  : sudo systemctl daemon-reload && sudo systemctl enable --now iso-trace-api iso-trace-web
+# Ver      : systemctl status iso-trace-web   ·   journalctl -u iso-trace-web -f
+# Editar   : solo si cambiaste el usuario (isotrace) o las carpetas. Escucha solo en 127.0.0.1
+#            (server.host de frontend/vite.config.ts): no publicarla, la API no tiene autenticación.
+
+[Unit]
+Description=ISO Trace - interfaz web (vite preview, para el túnel SSH)
+After=network.target iso-trace-api.service
+Wants=iso-trace-api.service
+
+[Service]
+Type=simple
+User=isotrace
+Group=isotrace
+WorkingDirectory=/opt/iso-trace/app/frontend
+# --strictPort: si el 4173 está ocupado falla, en vez de escuchar en otro puerto al que el túnel no apunta
+ExecStart=/usr/bin/node node_modules/vite/bin/vite.js preview --strictPort
+Restart=on-failure
+RestartSec=5
+# Seguridad: el código queda de solo lectura. Vite escribe un archivo temporal al leer
+# vite.config.ts (node_modules/.vite-temp), por eso node_modules queda escribible.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/iso-trace/app/frontend/node_modules
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
