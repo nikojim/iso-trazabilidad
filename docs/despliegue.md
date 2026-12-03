@@ -410,6 +410,8 @@ Si no, se genera solo en la primera carga.
 
 ### 6.3 Primera carga
 
+`iso-trace` es el alias del paso 4: ejecuta `/opt/iso-trace/app/.venv/bin/iso-trace` como `isotrace`, así que usa el entorno virtual sin activarlo. Si `iso-trace --help` responde `command not found`, falta el alias (paso 4) o abriste una sesión nueva sin cargarlo (`source ~/.bashrc`).
+
 ```bash
 iso-trace db init          # crea la base
 iso-trace ingest -v        # procesa todos los documentos (puede tardar unos minutos)
