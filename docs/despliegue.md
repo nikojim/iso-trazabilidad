@@ -511,6 +511,8 @@ El chatbot corre en el mismo servidor, en `/opt/chatbot-rag/app`, con **su propi
 
    Después, el chequeo de arranque del propio chatbot debe listar las 4 tools.
 
+4. **Probar el LLM con las tools**, antes o después de conectar el chatbot: [prueba-mcp-llm.md](prueba-mcp-llm.md) comprueba que el LLM local elige y llama bien las tools de ISO Trace.
+
 El resto de la integración (cliente MCP, prompt, preguntas de evaluación) está en [integracion-chatbot-mcp.md](integracion-chatbot-mcp.md).
 
 ---

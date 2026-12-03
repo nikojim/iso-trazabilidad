@@ -1086,6 +1086,7 @@ El servicio `ingest` lleva `profiles: ["jobs"]` para que `docker compose up` no 
 | [docs/data-model.md](docs/data-model.md) | Tablas, estados de extracción, garantías del esquema y migraciones |
 | [docs/operations.md](docs/operations.md) | Instalación, operación diaria, ingesta programada, interpretación de incidencias, set de referencia, copias de seguridad y rendimiento |
 | [docs/despliegue.md](docs/despliegue.md) | Despliegue en un servidor Linux, paso a paso: carpetas, uv, `.env` de producción, servicios systemd (MCP, ingesta, reintento y respaldo), conexión del chatbot, interfaz web por túnel SSH o con nginx (opcional), operación y problemas frecuentes |
+| [docs/prueba-mcp-llm.md](docs/prueba-mcp-llm.md) | Prueba de punta a punta del MCP con el LLM local (`scripts/prueba_mcp_llm.py`): el modelo elige y llama las tools y se verifica tool, argumentos y respuesta |
 | [docs/ubicaciones-servidor.md](docs/ubicaciones-servidor.md) | Mapa del servidor: en qué ruta queda cada archivo (código, `.env`, datos, servicios, nginx, claves de GitHub, proxy) y cómo traer una versión nueva de Git |
 | [deploy/README.md](deploy/README.md) | Qué es cada plantilla de `deploy/`, adónde se copia y en qué paso se usa |
 | [docs/integracion-chatbot-mcp.md](docs/integracion-chatbot-mcp.md) | Para el equipo del chatbot con RAG: conexión al MCP, cambios en el código y en el prompt, criterios y preguntas de evaluación |

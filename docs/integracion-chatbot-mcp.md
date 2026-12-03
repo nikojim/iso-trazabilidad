@@ -128,6 +128,8 @@ async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}) as h
   - `call_tool(name, args)`, que devuelve `{ok, data (structured_content), text, error}`.
 - El servidor no guarda estado, así que alcanza con abrir una conexión por operación, o mantener una por servidor si el chatbot es asíncrono.
 - Timeouts cortos (por ejemplo 10 s) y errores tipados: 401 (token inválido), conexión rechazada (servidor caído) y timeout.
+- **Si el chatbot usa el SDK `openai` 3.x** con un `http_client` propio (por ejemplo para desactivar el proxy o la verificación SSL), ese cliente tiene que ser `httpx2.Client` o `httpx2.AsyncClient`: `openai` 3.x usa `httpx2`, no `httpx`. Con `openai` 1.x era `httpx`.
+- Hay una implementación de referencia, probada contra el servidor y con el LLM local, en `scripts/prueba_mcp_llm.py`: conexión, conversión de tools, bucle de tool calling y verificación de arranque. Ver [prueba-mcp-llm.md](prueba-mcp-llm.md).
 
 ### 4.2 Registro de tools y orquestador
 
@@ -277,6 +279,8 @@ Hay que ajustar los códigos al corpus cargado; los ejemplos son de los document
 | 13 | (Con el MCP apagado) ¿Quién cita al MC-SGG-435? | ninguna | — | Avisar que no pudo consultar las relaciones; no responder con el RAG |
 
 Agregar entre 10 y 20 preguntas con documentos reales de las normas cargadas (`SGSI ISO 27001`, `SGSA ISO 20000`).
+
+Las preguntas 1, 2, 5 y 8, más una de control sin tools, ya están automatizadas en la prueba con el LLM local, que verifica la tool y los argumentos elegidos: [prueba-mcp-llm.md](prueba-mcp-llm.md). Sirve para validar el modelo y el `--tool-call-parser` de vLLM antes de conectar el chatbot.
 
 ## 9. Seguridad y notas
 
