@@ -35,6 +35,8 @@ Variables (del entorno o de los --env-file; las del entorno tienen prioridad):
     VLLM_MAX_TOKENS  tope de tokens por respuesta del LLM (por defecto 2048)
     VLLM_ENABLE_THINKING  false/true: apaga o prende el razonamiento de Qwen3 y similares
                      (chat_template_kwargs de vLLM); vacío: lo que traiga el modelo
+    VLLM_PROXY       proxy para llegar al LLM, si el servidor no lo alcanza directo
+                     (por ejemplo http://proxy.empresa.local:3128). El MCP va siempre directo
     ISO_MCP_URL      por defecto http://127.0.0.1:8765/mcp
     ISO_MCP_TOKEN    el mismo valor que ISO_MCP_TOKEN de /opt/iso-trace/app/.env
 
@@ -72,6 +74,7 @@ SCHEMA_VERSION = "1.0"
 MAX_TOOL_RESULT_CHARS = 30_000  # recorte del resultado que vuelve al modelo (sección 4.2)
 UNKNOWN_CODE = "XX-ABC-999"
 HEARTBEAT_SECONDS = 15  # aviso mientras se espera al LLM, para que no parezca colgado
+CONNECT_TIMEOUT = 15.0  # para abrir la conexión con el LLM: si no conecta, es la red
 
 # Adaptación del bloque de prompt de docs/integracion-chatbot-mcp.md (sección 6) para esta prueba,
 # que no tiene búsqueda documental (RAG). El chatbot usa el bloque completo.
@@ -101,7 +104,9 @@ Cómo elegir la herramienta:
   (profundidad 2 salvo que el usuario pida otra).
 - «qué tan actualizados están los datos» → get_iso_trace_status.
 - Si pide solo lo que cruza de norma, usá cross_norma_only=true. Si pide solo lo declarado
-  formalmente, usá origins=["referencias"].
+  formalmente, usá origins=["referencias"]; si pide solo lo mencionado en el texto,
+  origins=["texto"]. Sin pedido expreso, no pases origins: vienen las dos.
+- Si pide todas las menciones en el texto, incluidas las dudosas, usá min_confidence="baja".
 
 Cómo identificar el documento:
 - Si el usuario da un código, pasalo en `code`; si da un título, pasalo como `name`. Agregá
@@ -113,6 +118,9 @@ Cómo identificar el documento:
 Cómo presentar:
 - Empezá por el resumen: cuántos documentos y cuántos de otra norma.
 - Listá «CÓDIGO — Título (Norma)», marcando «otra norma» cuando cross_norma sea verdadero.
+- Distinguí «declarada en REFERENCIAS» (origin = referencias) de «mencionada en el texto»
+  (origin = texto), con la página si viene («aprox.» en Word). Si una mención en el texto
+  no está declarada en REFERENCIAS (declared_in_section = false), señalalo.
 - En el impacto, separá directos e indirectos y mostrá la ruta (A → B: A cita a B).
 - El impacto son POSIBLES documentos a revisar; nunca afirmes que hay que modificarlos.
 - Usá solo códigos, títulos, normas y páginas que vinieron en las respuestas de las
@@ -136,6 +144,7 @@ class Config:
     llm_timeout: float
     llm_max_tokens: int
     llm_thinking: bool | None
+    llm_proxy: str | None
     mcp_url: str
     mcp_token: str
 
@@ -160,6 +169,7 @@ def load_config(env_files: list[Path]) -> Config:
         llm_timeout=float(_env("VLLM_TIMEOUT") or 120),
         llm_max_tokens=int(_env("VLLM_MAX_TOKENS") or 2048),
         llm_thinking=_optional_bool(_env("VLLM_ENABLE_THINKING")),
+        llm_proxy=_env("VLLM_PROXY") or None,
         mcp_url=_env("ISO_MCP_URL") or "http://127.0.0.1:8765/mcp",
         mcp_token=_env("ISO_MCP_TOKEN"),
     )
@@ -188,7 +198,11 @@ def _verify_setting(value: str) -> bool | str:
 
 
 def disable_proxies() -> None:
-    """El LLM y el MCP están en la red interna: nada debe ir al proxy del servidor."""
+    """Que las variables de proxy del servidor no se apliquen (como en el script original).
+
+    El MCP es local y va siempre directo. Si el LLM solo se alcanza por el proxy, se indica
+    explícitamente con VLLM_PROXY.
+    """
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY"):
         os.environ[name] = ""
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
@@ -244,6 +258,30 @@ async def check_mcp(client: Client) -> tuple[list[Any], str]:
         f"({str(run.get('ended_at') or run.get('started_at') or '?')[:16]}) · normas: {normas}"
     )
     return tools, summary
+
+
+async def check_document(client: Client, code: str, norma: str | None) -> str:
+    """Verifica --code/--norma en el MCP, sin el LLM: un código mal copiado no es culpa del LLM."""
+    arguments = {"code": code} | ({"norma": norma} if norma else {})
+    result = await client.call_tool("get_document_citers", arguments)
+    data = result.structured_content or {}
+    if result.is_error:
+        raise ConfigError(f"no se pudo verificar el documento {code}: {_error_text(result)}")
+    candidates = ", ".join(
+        f"{c.get('code')} ({c.get('norma')})" for c in (data.get("candidates") or [])[:8]
+    )
+    if data.get("status") == "not_found":
+        hint = f" Parecidos: {candidates}." if candidates else ""
+        raise ConfigError(
+            f"--code {code}{f' --norma {norma!r}' if norma else ''} no existe en ISO Trace.{hint} "
+            "Un código con citas lo muestra «iso-trace mcp check --remote» en el servidor"
+        )
+    if data.get("status") == "ambiguous":
+        raise ConfigError(f"{code} existe en varias normas ({candidates}): indicar --norma")
+    total = (data.get("summary") or {}).get("total", 0)
+    if not total:
+        return f"{data.get('message')} · ojo: nadie lo cita, el impacto va a venir vacío"
+    return data.get("message") or "encontrado"
 
 
 def openai_tools(mcp_tools: list[Any], simplify: bool) -> list[dict[str, Any]]:
@@ -341,10 +379,14 @@ def _for_model(data: dict[str, Any]) -> str:
 
 
 def build_llm(cfg: Config) -> AsyncOpenAI:
-    """Cliente OpenAI-compatible sin proxies, con la verificación SSL configurada."""
+    """Cliente OpenAI-compatible: directo o por VLLM_PROXY, con la verificación SSL configurada."""
     # openai 3.x usa httpx2 (no httpx): el cliente propio tiene que ser httpx2.AsyncClient.
     http_client = httpx2.AsyncClient(
-        trust_env=False, verify=cfg.llm_verify, http1=True, http2=False
+        trust_env=False,
+        proxy=cfg.llm_proxy,
+        verify=cfg.llm_verify,
+        http1=True,
+        http2=False,
     )
     # max_retries=0: el SDK reintenta 2 veces por defecto, y con un timeout de 120 s una
     # pregunta podía quedar 6 minutos sin respuesta ni aviso.
@@ -395,17 +437,19 @@ async def ask_model(
     started = time.monotonic()
     try:
         completion = await _with_heartbeat(
-            llm.chat.completions.create(**kwargs, timeout=cfg.llm_timeout), label
+            llm.chat.completions.create(
+                **kwargs, timeout=httpx2.Timeout(cfg.llm_timeout, connect=CONNECT_TIMEOUT)
+            ),
+            label,
         )
     except APITimeoutError as exc:
+        if isinstance(exc.__cause__, httpx2.ConnectTimeout):
+            raise ConfigError(_connect_hint(cfg, f"no conectó en {CONNECT_TIMEOUT:.0f} s")) from exc
         raise ConfigError(
             f"el LLM no respondió en {cfg.llm_timeout:.0f} s: subir VLLM_TIMEOUT o revisar la GPU"
         ) from exc
     except APIConnectionError as exc:
-        raise ConfigError(
-            f"no se pudo conectar con el LLM en {cfg.llm_base_url}: revisar VLLM_BASE_URL, "
-            f"VLLM_VERIFY_SSL y que no pase por el proxy ({exc.__cause__ or exc})"
-        ) from exc
+        raise ConfigError(_connect_hint(cfg, str(exc.__cause__ or exc))) from exc
     except APIStatusError as exc:
         raise ConfigError(_llm_status_hint(exc, cfg)) from exc
     choices = _get(completion, "choices") or []
@@ -458,6 +502,23 @@ async def _with_heartbeat(awaitable: Any, label: str) -> Any:
         print(f"      … {label} esperando al LLM: {waited} s", flush=True)
 
 
+def _connect_hint(cfg: Config, detail: str) -> str:
+    """Qué revisar cuando no se puede abrir la conexión con el LLM."""
+    if cfg.llm_proxy:
+        route = (
+            f"por el proxy {cfg.llm_proxy}: revisar VLLM_PROXY y que el proxy permita ese destino"
+        )
+    else:
+        route = (
+            "directo, sin proxy: si este servidor solo sale por el proxy, indicarlo en VLLM_PROXY "
+            "(ver docs/prueba-mcp-llm.md)"
+        )
+    return (
+        f"no se pudo conectar con el LLM en {cfg.llm_base_url} ({detail}). Se intentó {route}. "
+        "Revisar también VLLM_BASE_URL y VLLM_VERIFY_SSL"
+    )
+
+
 def _llm_status_hint(exc: APIStatusError, cfg: Config) -> str:
     """Mensaje claro para los errores HTTP del LLM más comunes."""
     detail = str(exc.message)[:400]
@@ -502,8 +563,8 @@ async def converse(
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question},
     ]
-    for _ in range(max_steps):
-        turn = await ask_model(llm, cfg, messages, tools, label)
+    for step in range(1, max_steps + 1):
+        turn = await ask_model(llm, cfg, messages, tools, f"{label} paso {step}")
         result.llm_turns.append(turn)
         if not turn.tool_calls:
             result.answer, result.finished = turn.content, True
@@ -657,12 +718,15 @@ async def run_suite(args: argparse.Namespace, cfg: Config) -> int:
     thinking = {None: "lo que traiga el modelo", True: "sí", False: "no"}[cfg.llm_thinking]
     print(
         f"  LLM : {cfg.llm_base_url} · modelo {cfg.model} · timeout {cfg.llm_timeout:.0f} s · "
-        f"max_tokens {cfg.llm_max_tokens} · thinking: {thinking}"
+        f"max_tokens {cfg.llm_max_tokens} · thinking: {thinking} · "
+        f"{'proxy ' + cfg.llm_proxy if cfg.llm_proxy else 'sin proxy'}"
     )
     async with AsyncExitStack() as stack:
         mcp = await connect_mcp(stack, cfg)
         mcp_tools, summary = await check_mcp(mcp)
         print(f"  MCP : {cfg.mcp_url} · {summary}")
+        if args.code and not args.question:
+            print(f"  Doc : {await check_document(mcp, args.code, args.norma)}")
         tools = openai_tools(mcp_tools, simplify=args.simplify_schemas)
         llm = build_llm(cfg)
         stack.push_async_callback(llm.close)

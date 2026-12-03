@@ -213,7 +213,9 @@ Cómo elegir la herramienta:
 - «si cambio / modifico / actualizo X, qué reviso», «impacto» → get_citation_impact
   (profundidad 2 salvo que el usuario pida otra).
 - Si pide solo lo que cruza de norma, usá cross_norma_only=true. Si pide solo lo declarado
-  formalmente, usá origins=["referencias"].
+  formalmente, usá origins=["referencias"]; si pide solo lo mencionado en el texto,
+  origins=["texto"]. Sin pedido expreso, no pases origins: vienen las dos.
+- Si pide todas las menciones en el texto, incluidas las dudosas, usá min_confidence="baja".
 
 Cómo identificar el documento:
 - Si un fragmento recuperado trae los metadatos `codigo` y `norma`, pasá esos valores tal cual.
