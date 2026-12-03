@@ -63,6 +63,9 @@ Se corre con **tu usuario**, no con `isotrace`. Así se prueba igual que lo va a
    # false: no verificar el certificado (certificados corporativos); true; o la ruta a la CA
    VLLM_VERIFY_SSL=false
    VLLM_TIMEOUT=120
+   VLLM_MAX_TOKENS=2048
+   # Qwen3 y similares: false apaga el razonamiento (más rápido); vacío, lo que traiga el modelo
+   VLLM_ENABLE_THINKING=false
    # MCP de ISO Trace
    ISO_MCP_URL=http://127.0.0.1:8765/mcp
    EOF
@@ -78,7 +81,9 @@ Se corre con **tu usuario**, no con `isotrace`. Así se prueba igual que lo va a
    | `VLLM_API_KEY` | Clave del LLM. Si no pide clave, dejarla vacía (se envía `fake-key`) |
    | `MODEL_NAME` | Nombre del modelo, tal como lo publica vLLM o LiteLLM (`/v1/models`) |
    | `VLLM_VERIFY_SSL` | `false` (por defecto, igual que el script original), `true`, o la ruta al certificado de la CA corporativa (lo más seguro) |
-   | `VLLM_TIMEOUT` | Segundos de espera por cada respuesta del LLM (por defecto 120) |
+   | `VLLM_TIMEOUT` | Segundos de espera por cada respuesta del LLM (por defecto 120). No hay reintentos: si se supera, la prueba corta con un mensaje |
+   | `VLLM_MAX_TOKENS` | Tope de tokens de cada respuesta del LLM (por defecto 2048). Evita que un modelo que razona quede generando minutos |
+   | `VLLM_ENABLE_THINKING` | `false` apaga el razonamiento («thinking») de Qwen3 y modelos similares; `true` lo prende; vacío deja lo que traiga el modelo. Se envía como `chat_template_kwargs` de vLLM |
    | `ISO_MCP_URL` | `http://127.0.0.1:8765/mcp`. Tiene que usar `127.0.0.1` o `localhost`: con la IP o el nombre del servidor, el MCP responde 421 |
    | `ISO_MCP_TOKEN` | Copia de `ISO_MCP_TOKEN` de `/opt/iso-trace/app/.env` |
 
@@ -114,7 +119,8 @@ Cómo leer la salida:
 - Cada línea muestra qué tools llamó el modelo, con qué argumentos y qué respondió el MCP (`found`, `ambiguous`, `not_found`).
 - Una **FALLA** muestra debajo el motivo (`✗`), la pregunta, cada llamada con el mensaje del MCP y la respuesta del modelo.
 - Un **aviso** (`!`) no hace fallar el caso. Por ejemplo: el código existe en dos normas, o la respuesta del impacto no dice «posible».
-- `-v` muestra esos mismos detalles también para los casos que pasan. Sirve para leer cómo responde el modelo.
+- `-v` muestra esos mismos detalles también para los casos que pasan, más una línea por cada respuesta del LLM: segundos, tokens generados y cómo terminó (`tool_calls`, `stop` o `length`). Sirve para ver cómo responde el modelo y cuánto tarda.
+- Mientras espera al LLM, la prueba avisa cada 15 s (`… [estado] esperando al LLM: 30 s`): no está colgada.
 
 **Código de salida:**
 
@@ -152,6 +158,9 @@ El script que consultaba al LLM se mantuvo en lo esencial: la conexión sin prox
 | `VLLM_VERIFY_SSL` en lugar de `verify=False` fijo | Por defecto sigue sin verificar, como antes, pero se puede activar o indicar la CA corporativa |
 | Se quitó `urllib3.disable_warnings` | `httpx2` no emite esa advertencia: la línea no tenía efecto |
 | `temperature=0` | Respuestas repetibles entre corridas |
+| Sin reintentos (`max_retries=0`), con `max_tokens` y aviso cada 15 s | El SDK reintenta 2 veces por defecto: con 120 s de timeout, una pregunta podía quedar 6 minutos sin respuesta ni aviso |
+| `VLLM_ENABLE_THINKING` | Los modelos Qwen3 razonan por defecto antes de responder, lo que puede tardar mucho con tools |
+| Se quita el bloque `<think>…</think>` de la respuesta | Sin `--reasoning-parser` en vLLM, el razonamiento llega mezclado con el texto |
 | Mensajes claros para 401, 404, conexión rechazada, timeout y LLM sin tool calling | Para saber qué revisar sin leer una traza |
 | Las dependencias se declaran en el propio script (bloque `# /// script`) | `uv run` las instala en un entorno aparte: no hace falta tocar el entorno del chatbot ni el de ISO Trace |
 
@@ -185,7 +194,10 @@ Lo que el chatbot tiene que agregar y la prueba no hace:
 | `no se pudo conectar con el MCP` | El MCP no está corriendo: `systemctl status iso-trace-mcp` y `journalctl -u iso-trace-mcp -n 50` |
 | `el MCP respondió 421` | `ISO_MCP_URL` usa la IP o el nombre del servidor: tiene que ser `http://127.0.0.1:8765/mcp` |
 | `no se pudo conectar con el LLM` | `VLLM_BASE_URL` incorrecta, la GPU no está accesible desde el servidor o el certificado no es válido (probar `VLLM_VERIFY_SSL=false`, o la ruta a la CA corporativa) |
-| `el LLM no respondió en 120 s` | El modelo tarda (o está cargándose): subir `VLLM_TIMEOUT` |
+| No muestra nada después de la línea `MCP :` | Está esperando la primera respuesta del LLM (con la versión actual del script avisa cada 15 s). Con un modelo que razona (Qwen3), probar `VLLM_ENABLE_THINKING=false` y `--case sin-tools -v` para medir cuánto tarda una respuesta sola |
+| `el LLM no respondió en 120 s` | El modelo tarda (o está cargándose). Si razona, `VLLM_ENABLE_THINKING=false`; si no, subir `VLLM_TIMEOUT` |
+| `el LLM agotó VLLM_MAX_TOKENS=… sin responder` | El modelo gastó todos los tokens razonando: `VLLM_ENABLE_THINKING=false`, o subir `VLLM_MAX_TOKENS` |
+| En `-v`, `fin=length` | La respuesta se cortó por `VLLM_MAX_TOKENS`: subirlo o apagar el razonamiento |
 | `el LLM rechazó la clave (401)` o `(403)` | `VLLM_API_KEY` incorrecta |
 | `no encuentra el modelo o la ruta (404)` | `MODEL_NAME` no coincide con lo que publica `/v1/models`, o `VLLM_BASE_URL` no termina en `/v1` |
 | `el LLM no acepta tools (400)` | vLLM se arrancó sin `--enable-auto-tool-choice --tool-call-parser …`; pedirlo a quien administra la GPU. Si el error habla del esquema, probar `--simplify-schemas` |

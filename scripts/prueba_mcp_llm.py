@@ -31,7 +31,10 @@ Variables (del entorno o de los --env-file; las del entorno tienen prioridad):
     VLLM_API_KEY     clave del LLM (si no hace falta, se manda "fake-key")
     MODEL_NAME       modelo a usar
     VLLM_VERIFY_SSL  false (por defecto: certificados corporativos), true, o la ruta a un CA bundle
-    VLLM_TIMEOUT     segundos por pedido al LLM (por defecto 120)
+    VLLM_TIMEOUT     segundos por pedido al LLM (por defecto 120), sin reintentos
+    VLLM_MAX_TOKENS  tope de tokens por respuesta del LLM (por defecto 2048)
+    VLLM_ENABLE_THINKING  false/true: apaga o prende el razonamiento de Qwen3 y similares
+                     (chat_template_kwargs de vLLM); vacío: lo que traiga el modelo
     ISO_MCP_URL      por defecto http://127.0.0.1:8765/mcp
     ISO_MCP_TOKEN    el mismo valor que ISO_MCP_TOKEN de /opt/iso-trace/app/.env
 
@@ -44,6 +47,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -67,6 +71,7 @@ EXPECTED_TOOLS = {
 SCHEMA_VERSION = "1.0"
 MAX_TOOL_RESULT_CHARS = 30_000  # recorte del resultado que vuelve al modelo (sección 4.2)
 UNKNOWN_CODE = "XX-ABC-999"
+HEARTBEAT_SECONDS = 15  # aviso mientras se espera al LLM, para que no parezca colgado
 
 # Adaptación del bloque de prompt de docs/integracion-chatbot-mcp.md (sección 6) para esta prueba,
 # que no tiene búsqueda documental (RAG). El chatbot usa el bloque completo.
@@ -129,6 +134,8 @@ class Config:
     model: str
     llm_verify: bool | str
     llm_timeout: float
+    llm_max_tokens: int
+    llm_thinking: bool | None
     mcp_url: str
     mcp_token: str
 
@@ -151,6 +158,8 @@ def load_config(env_files: list[Path]) -> Config:
         model=_env("MODEL_NAME"),
         llm_verify=_verify_setting(_env("VLLM_VERIFY_SSL") or "false"),
         llm_timeout=float(_env("VLLM_TIMEOUT") or 120),
+        llm_max_tokens=int(_env("VLLM_MAX_TOKENS") or 2048),
+        llm_thinking=_optional_bool(_env("VLLM_ENABLE_THINKING")),
         mcp_url=_env("ISO_MCP_URL") or "http://127.0.0.1:8765/mcp",
         mcp_token=_env("ISO_MCP_TOKEN"),
     )
@@ -158,6 +167,12 @@ def load_config(env_files: list[Path]) -> Config:
 
 def _env(name: str) -> str:
     return (os.getenv(name) or "").strip()
+
+
+def _optional_bool(value: str) -> bool | None:
+    if not value:
+        return None
+    return value.lower() in ("true", "1", "yes", "si", "sí")
 
 
 def _verify_setting(value: str) -> bool | str:
@@ -331,7 +346,14 @@ def build_llm(cfg: Config) -> AsyncOpenAI:
     http_client = httpx2.AsyncClient(
         trust_env=False, verify=cfg.llm_verify, http1=True, http2=False
     )
-    return AsyncOpenAI(api_key=cfg.llm_api_key, base_url=cfg.llm_base_url, http_client=http_client)
+    # max_retries=0: el SDK reintenta 2 veces por defecto, y con un timeout de 120 s una
+    # pregunta podía quedar 6 minutos sin respuesta ni aviso.
+    return AsyncOpenAI(
+        api_key=cfg.llm_api_key,
+        base_url=cfg.llm_base_url,
+        http_client=http_client,
+        max_retries=0,
+    )
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -347,16 +369,34 @@ def _get(obj: Any, key: str) -> Any:
 class ModelTurn:
     content: str
     tool_calls: list[dict[str, Any]]  # formato OpenAI, listo para el historial
+    seconds: float = 0.0
+    completion_tokens: int | None = None
+    finish_reason: str | None = None
 
 
 async def ask_model(
-    llm: AsyncOpenAI, cfg: Config, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    llm: AsyncOpenAI,
+    cfg: Config,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    label: str = "",
 ) -> ModelTurn:
-    kwargs: dict[str, Any] = {"model": cfg.model, "messages": messages, "temperature": 0}
+    kwargs: dict[str, Any] = {
+        "model": cfg.model,
+        "messages": messages,
+        "temperature": 0,
+        "max_tokens": cfg.llm_max_tokens,
+    }
     if tools:
         kwargs |= {"tools": tools, "tool_choice": "auto"}
+    if cfg.llm_thinking is not None:
+        # vLLM pasa chat_template_kwargs a la plantilla del modelo (Qwen3: enable_thinking).
+        kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": cfg.llm_thinking}}
+    started = time.monotonic()
     try:
-        completion = await llm.chat.completions.create(**kwargs, timeout=cfg.llm_timeout)
+        completion = await _with_heartbeat(
+            llm.chat.completions.create(**kwargs, timeout=cfg.llm_timeout), label
+        )
     except APITimeoutError as exc:
         raise ConfigError(
             f"el LLM no respondió en {cfg.llm_timeout:.0f} s: subir VLLM_TIMEOUT o revisar la GPU"
@@ -372,6 +412,8 @@ async def ask_model(
     if not choices:
         raise RuntimeError("el LLM respondió sin choices")
     message = _get(choices[0], "message")
+    finish_reason = _get(choices[0], "finish_reason")
+    usage = _get(completion, "usage")
     calls = []
     for call in _get(message, "tool_calls") or []:
         function = _get(call, "function")
@@ -385,7 +427,35 @@ async def ask_model(
                 },
             }
         )
-    return ModelTurn(content=(_get(message, "content") or "").strip(), tool_calls=calls)
+    content = _THINK.sub("", _get(message, "content") or "").strip()
+    if finish_reason == "length" and not calls and not content:
+        raise RuntimeError(
+            f"el LLM agotó VLLM_MAX_TOKENS={cfg.llm_max_tokens} sin responder (probablemente "
+            "razonando): VLLM_ENABLE_THINKING=false o subir VLLM_MAX_TOKENS"
+        )
+    return ModelTurn(
+        content=content,
+        tool_calls=calls,
+        seconds=time.monotonic() - started,
+        completion_tokens=_get(usage, "completion_tokens"),
+        finish_reason=finish_reason,
+    )
+
+
+# Sin --reasoning-parser en vLLM, el razonamiento de Qwen3 llega dentro del texto.
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+async def _with_heartbeat(awaitable: Any, label: str) -> Any:
+    """Espera la respuesta del LLM avisando cada HEARTBEAT_SECONDS que sigue esperando."""
+    task = asyncio.ensure_future(awaitable)
+    waited = 0
+    while True:
+        done, _ = await asyncio.wait({task}, timeout=HEARTBEAT_SECONDS)
+        if done:
+            return task.result()
+        waited += HEARTBEAT_SECONDS
+        print(f"      … {label} esperando al LLM: {waited} s", flush=True)
 
 
 def _llm_status_hint(exc: APIStatusError, cfg: Config) -> str:
@@ -411,6 +481,7 @@ def _llm_status_hint(exc: APIStatusError, cfg: Config) -> str:
 class Conversation:
     answer: str = ""
     tool_runs: list[ToolRun] = field(default_factory=list)
+    llm_turns: list[ModelTurn] = field(default_factory=list)
     finished: bool = False
     seconds: float = 0.0
 
@@ -422,6 +493,7 @@ async def converse(
     tools: list[dict[str, Any]],
     question: str,
     max_steps: int,
+    label: str = "",
 ) -> Conversation:
     """Bucle de tool calling con tope de pasos (docs/integracion-chatbot-mcp.md, sección 4.2)."""
     started = time.monotonic()
@@ -431,7 +503,8 @@ async def converse(
         {"role": "user", "content": question},
     ]
     for _ in range(max_steps):
-        turn = await ask_model(llm, cfg, messages, tools)
+        turn = await ask_model(llm, cfg, messages, tools, label)
+        result.llm_turns.append(turn)
         if not turn.tool_calls:
             result.answer, result.finished = turn.content, True
             break
@@ -566,6 +639,12 @@ def describe_runs(conv: Conversation) -> str:
 
 
 def print_details(conv: Conversation) -> None:
+    for step, turn in enumerate(conv.llm_turns, start=1):
+        tokens = f"{turn.completion_tokens} tokens" if turn.completion_tokens else "? tokens"
+        print(
+            f"      llm   paso {step}: {turn.seconds:.1f} s · {tokens} · "
+            f"fin={turn.finish_reason} · {len(turn.tool_calls)} tool(s)"
+        )
     for run in conv.tool_runs:
         arguments = json.dumps(run.arguments, ensure_ascii=False)
         print(f"      tool  {run.name}({arguments}) [{run.seconds:.1f} s]: {run.detail}")
@@ -575,7 +654,11 @@ def print_details(conv: Conversation) -> None:
 
 async def run_suite(args: argparse.Namespace, cfg: Config) -> int:
     print("ISO Trace · prueba del MCP con el LLM local")
-    print(f"  LLM : {cfg.llm_base_url} · modelo {cfg.model}")
+    thinking = {None: "lo que traiga el modelo", True: "sí", False: "no"}[cfg.llm_thinking]
+    print(
+        f"  LLM : {cfg.llm_base_url} · modelo {cfg.model} · timeout {cfg.llm_timeout:.0f} s · "
+        f"max_tokens {cfg.llm_max_tokens} · thinking: {thinking}"
+    )
     async with AsyncExitStack() as stack:
         mcp = await connect_mcp(stack, cfg)
         mcp_tools, summary = await check_mcp(mcp)
@@ -585,7 +668,7 @@ async def run_suite(args: argparse.Namespace, cfg: Config) -> int:
         stack.push_async_callback(llm.close)
 
         if args.question:
-            conv = await converse(llm, cfg, mcp, tools, args.question, args.max_steps)
+            conv = await converse(llm, cfg, mcp, tools, args.question, args.max_steps, "pregunta")
             print(f"\nPregunta: {args.question}")
             print(f"Tools   : {describe_runs(conv)}  [{conv.seconds:.1f} s]")
             print(f"Respuesta:\n{conv.answer or '(sin respuesta final: se agotaron los pasos)'}")
@@ -601,7 +684,9 @@ async def run_suite(args: argparse.Namespace, cfg: Config) -> int:
         for index, case in enumerate(cases, start=1):
             label = f"[{index}/{len(cases)}] {case.key}"
             try:
-                conv = await converse(llm, cfg, mcp, tools, case.question, args.max_steps)
+                conv = await converse(
+                    llm, cfg, mcp, tools, case.question, args.max_steps, f"[{case.key}]"
+                )
             except ConfigError:
                 raise  # el LLM no está disponible: no tiene sentido seguir con los demás casos
             except Exception as exc:  # una falla puntual a mitad de la conversación
